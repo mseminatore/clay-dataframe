@@ -863,4 +863,70 @@ Test describe("ann and plot") {
     }
 }
 
+Test describe("scaling") {
+    df = DataFrame fromColumns(#{a: [1, 2, 3, 4], b: [10, 10, 10, 10], c: [2.0, nil, 4.0, 6.0], label: ["x", "y", "x", "y"]})
+    Test it("standardizes every numeric column to mean 0, std 1") {
+        z = df standardize
+        Test assertEqual(z names, ["a", "b", "c", "label"])
+        assertNear(z col("a") mean, 0)
+        assertNear(z col("a") std(0), 1)
+        assertNear(z col("a") at(0), -1.3416408)
+        Test assertEqual(z col("a") dtype, "float")
+        Test assertEqual(z col("label") toArray, ["x", "y", "x", "y"])
+    }
+    Test it("turns a constant column into 0s and keeps nil") {
+        z = df standardize
+        Test assertEqual(z col("b") toArray, [0.0, 0.0, 0.0, 0.0])
+        Test assertEqual(z col("c") at(1), nil)
+        assertNear(z col("c") at(0), -1.2247449)
+    }
+    Test it("uses the sample std on request") {
+        assertNear((df standardize(#{ddof: 1})) col("a") at(0), -1.161895)
+    }
+    Test it("chooses columns with cols and except") {
+        z = df standardize(#{cols: ["a"]})
+        Test assertEqual(z col("c") at(0), 2.0)
+        z = df standardize(#{except: ["a", "b"]})
+        Test assertEqual(z col("a") at(0), 1)
+        assertNear(z col("c") mean, 0)
+    }
+    Test it("scales a test split with the training split's statistics") {
+        train = DataFrame fromColumns(#{v: [0, 10]})
+        test = DataFrame fromColumns(#{v: [5, 20]})
+        mu = train mean
+        sd = train std(0)
+        Test assertEqual((test standardize(#{mean: mu, std: sd})) col("v") toArray, [0.0, 3.0])
+        lo = train min
+        hi = train max
+        Test assertEqual((test normalize(#{min: lo, max: hi})) col("v") toArray, [0.5, 2.0])
+    }
+    Test it("scales just the columns the given statistics name") {
+        train = DataFrame fromColumns(#{v: [0, 10], w: [1, 3], y: [0, 1]})
+        test = DataFrame fromColumns(#{v: [5, 20], w: [2, 2], y: [1, 0]})
+        feats = ["v", "w"]
+        z = test standardize(#{mean: train select(feats) mean, std: train select(feats) std(0)})
+        Test assertEqual(z col("v") toArray, [0.0, 3.0])
+        Test assertEqual(z col("y") toArray, [1, 0])
+        n = test normalize(#{min: train select(feats) min, max: train select(feats) max})
+        Test assertEqual(n col("w") toArray, [0.5, 0.5])
+        Test assertEqual(n col("y") toArray, [1, 0])
+    }
+    Test it("normalizes every numeric column to 0..1") {
+        n = df normalize
+        Test assertEqual(n col("a") toArray, [0.0, 0.33333334, 0.6666667, 1.0])
+        Test assertEqual(n col("b") toArray, [0.0, 0.0, 0.0, 0.0])
+        Test assertEqual(n col("c") toArray, [0.0, nil, 0.5, 1.0])
+        Test assertEqual(n col("label") toArray, ["x", "y", "x", "y"])
+    }
+    Test it("explains bad options") {
+        err = Test assertRaises({ df standardize(#{cols: ["label"]}) })
+        Test assertTrue(err message contains("not numeric"))
+        Test assertRaises({ df standardize(#{cols: ["nope"]}) })
+        err = Test assertRaises({ df standardize(#{mean: #{a: 1}, std: #{b: 1}}) })
+        Test assertTrue(err message contains("std has no value for column 'a'"))
+        Test assertRaises({ df standardize(#{mean: #{nope: 1}}) })
+        Test assertRaises({ df normalize(#{min: 3}) })
+    }
+}
+
 Test run

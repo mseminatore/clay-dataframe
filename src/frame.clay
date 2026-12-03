@@ -504,6 +504,97 @@ DataFrame = Object clone {
         lines join("\n")
     }
 
+    // ---- scaling ----
+
+    // Each column to mean 0 and standard deviation 1: (x - mean) / std.
+    // opts:
+    //   cols: [...]       the columns (default every numeric column, or the
+    //                     columns the given mean names)
+    //   except: [...]     columns to leave out (the label, say)
+    //   mean: #{...}, std: #{...}   the statistics to use (default this
+    //                     frame's): pass the training split's to scale a test
+    //                     split the same way
+    //   ddof: 1           the sample std (default 0, the population's, as ann
+    //                     and scikit-learn use)
+    // A column with std 0 becomes 0s; nil stays nil; results are floats.
+    standardize(opts = nil) {
+        o = opts ?? #{}
+        cols = self _scaleCols(o, o get("mean"), "standardize")
+        sub = self select(cols)
+        mu = o get("mean") ?? (sub mean)
+        sd = o get("std") ?? (sub std(o get("ddof") ?? 0))
+        self _scale(cols, mu, sd, "mean", "std", "standardize")
+    }
+
+    // Each column to the range 0..1: (x - min) / (max - min). opts: cols,
+    // except, and min: #{...}, max: #{...} to use another frame's range (a
+    // test split's values may then fall outside 0..1; without cols, the
+    // columns min names are scaled). A constant column
+    // becomes 0s; nil stays nil; results are floats.
+    normalize(opts = nil) {
+        o = opts ?? #{}
+        cols = self _scaleCols(o, o get("min"), "normalize")
+        sub = self select(cols)
+        lo = o get("min") ?? (sub min)
+        hi = o get("max") ?? (sub max)
+        self _checkStats(cols, lo, "min", "normalize")
+        self _checkStats(cols, hi, "max", "normalize")
+        spread = Dict clone
+        cols each { |c|
+            a = lo get(c)
+            b = hi get(c)
+            spread set(c, ((a == nil) || (b == nil)) ifTrue { nil } ifFalse { b - a })
+        }
+        self _scale(cols, lo, spread, "min", "max", "normalize")
+    }
+
+    // the numeric columns to scale: opts cols (checked), else the columns
+    // the given statistics name, else every numeric column; minus opts except
+    _scaleCols(o, given, what) {
+        cols = nil
+        (o has("cols")) ifTrue { cols = self _names(o get("cols")) } ifFalse {
+            ((given != nil) && (given type == "Dict")) ifTrue { cols = self _names(given keys) } ifFalse { cols = self _numericCols }
+        }
+        cols each { |c|
+            ((_cols get(c)) isNumeric) ifFalse {
+                ((_cols get(c)) dtype != "nil") ifTrue {
+                    raise("DataFrame " + what + ": column '" + c + "' is not numeric (" + (_cols get(c)) dtype + ")")
+                }
+            }
+        }
+        (o has("except")) ifTrue {
+            skip = self _colSet(self _names(o get("except")))
+            cols = cols filter { |c| (skip has(c)) not }
+        }
+        cols
+    }
+
+    _checkStats(cols, stats, label, what) {
+        ((stats == nil) || (stats type != "Dict")) ifTrue {
+            raise("DataFrame " + what + ": " + label + " must be a Dict of column -> value")
+        }
+        cols each { |c|
+            (stats has(c)) ifFalse { raise("DataFrame " + what + ": " + label + " has no value for column '" + c + "'") }
+        }
+    }
+
+    // (x - center) / spread for each of cols; a spread of 0 counts as 1, and
+    // a column with no center (all nil) is left as it is
+    _scale(cols, center, spread, centerName, spreadName, what) {
+        self _checkStats(cols, center, centerName, what)
+        self _checkStats(cols, spread, spreadName, what)
+        which = self _colSet(cols)
+        self _mapCols { |k, s|
+            (which has(k)) ifTrue {
+                c = center get(k)
+                d = spread get(k)
+                ((c == nil) || (d == nil)) ifTrue { s } ifFalse {
+                    (s - c) / ((d == 0) ifTrue { 1 } ifFalse { d })
+                }
+            } ifFalse { s }
+        }
+    }
+
     // ---- random order ----
 
     _rng(opts) {

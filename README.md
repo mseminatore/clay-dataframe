@@ -59,6 +59,7 @@ need. The comparison operators need Clay 0.3.16 or later.
 | Rows | `row(i)`, `each { \|row, i\| }`, `take(indices)`, `slice(a, b)`, `head(n)`, `tail(n)`, `where(mask)`, `filter { \|row\| }` |
 | Missing | `replace(old, new, #{cols: [...]})`, `fillNil(valueOrDict)`, `dropNil(#{cols: [...]})` |
 | Order | `sort(nameOrNames, #{desc: boolOrArray})` (stable, nil last) |
+| Scale | `standardize(opts)` (mean 0, std 1), `normalize(opts)` (0 to 1): see [Scaling](#scaling) |
 | Combine | `concat(other)` (columns matched by name) |
 | Summary | `sum`, `mean`, `median`, `std`, `var`, `min`, `max` (Dicts over the numeric columns), `count`, `describe`, `valueCounts(name)` |
 | Convert | `toRows`, `toColumns`, `toString(maxRows)`, `==` |
@@ -67,6 +68,37 @@ need. The comparison operators need Clay 0.3.16 or later.
 
 ```clay
 df = df withColumn("senior", { |r| (r get("age") ?? 0) > 60 })
+```
+
+## Scaling
+
+```clay
+z = df standardize(#{except: ["quality"]})   // each column: (x - mean) / std
+n = df normalize(#{except: ["quality"]})     // each column: (x - min) / (max - min)
+```
+
+Both scale every numeric column unless `cols: [...]` picks them, and `except: [...]` leaves some
+out (a label, say). The results are floats; `nil` stays `nil`; a constant column (std or range 0)
+becomes 0s. `standardize` uses the population standard deviation, as ann and scikit-learn do
+(`ddof: 1` for the sample's).
+
+To scale a validation or test split the way the training split was, compute the statistics on the
+training split and pass them in. Only the columns they name are scaled:
+
+```clay
+feats = (train names) filter { |c| c != "quality" }
+
+// standardize both with the training split's mean and std
+mu = train select(feats) mean
+sd = train select(feats) std(0)
+zTrain = train standardize(#{mean: mu, std: sd})
+zTest = test standardize(#{mean: mu, std: sd})
+
+// or normalize both with the training split's range
+lo = train select(feats) min
+hi = train select(feats) max
+nTrain = train normalize(#{min: lo, max: hi})
+nTest = test normalize(#{min: lo, max: hi})   // test values may fall outside 0..1
 ```
 
 ## Grouping

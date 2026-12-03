@@ -284,14 +284,152 @@ DataFrame = Object clone {
         desc = ((opts != nil) && (opts has("desc"))) ifTrue { opts get("desc") } ifFalse { false }
         descs = (desc type == "Array") ifTrue { desc } ifFalse { keys map { |k| desc } }
         (descs size != keys size) ifTrue { raise("DataFrame sort: desc has ${descs size} entries for ${keys size} columns") }
+        self take(self _sortOrder(keys, descs))
+    }
+
+    // Row indices in sorted order. Least significant key first: each pass of
+    // the bucket sort is stable, so earlier keys win and ties keep their order.
+    _sortOrder(keys, descs) {
         order = Series _iota(_nrows)
-        // least significant key first: each pass is stable
         k = keys size - 1
         { k >= 0 } whileTrue {
             order = Series _bucketSort(order, Series _ranks((_cols get(keys at(k))) _values, descs at(k) == true))
             k = k - 1
         }
-        self take(order)
+        order
+    }
+
+    // ---- grouping and joining ----
+
+    // groupBy("team") or groupBy(["team", "year"]): a DataFrameGroups.
+    // opts: #{sort: false} keeps groups in order of first appearance.
+    groupBy(by, opts = nil) {
+        DataFrameGroups _make(self, self _names(by), opts)
+    }
+
+    // join(other, #{on: "id"}) or #{leftOn: "id", rightOn: "userId"}, with
+    // how: "inner" (default), "left", "right" or "outer". Keys are one column
+    // or an Array of them; a nil key matches nothing (as in SQL). Rows come in
+    // the left frame's order, each with its matches in the right frame's order
+    // ("right": the right frame's order; "outer": left's, then the unmatched
+    // right rows). Other columns both frames have get suffixes, default
+    // ["_x", "_y"]. With on, the key columns appear once.
+    join(other, opts = nil) {
+        (DataFrame isFrame(other)) ifFalse { raise("DataFrame join: expected a DataFrame") }
+        o = opts ?? #{}
+        how = o get("how") ?? "inner"
+        ((how != "inner") && (how != "left") && (how != "right") && (how != "outer")) ifTrue {
+            raise("DataFrame join: how must be inner, left, right or outer, not " + how toString)
+        }
+        shared = o has("on")
+        lk = nil
+        rk = nil
+        shared ifTrue {
+            lk = self _names(o get("on"))
+            rk = other _names(o get("on"))
+        } ifFalse {
+            ((o has("leftOn") && o has("rightOn")) not) ifTrue {
+                raise("DataFrame join: give on, or both leftOn and rightOn")
+            }
+            lk = self _names(o get("leftOn"))
+            rk = other _names(o get("rightOn"))
+        }
+        (lk size != rk size) ifTrue { raise("DataFrame join: ${lk size} left keys but ${rk size} right keys") }
+        sfx = o get("suffixes") ?? ["_x", "_y"]
+
+        // right rows by key
+        rcols = rk map { |k| (other col(k)) _values }
+        byKey = Dict clone
+        other rows times { |j|
+            id = DataFrameGroups _rowId(rcols, j, nil)
+            (id != nil) ifTrue {
+                (byKey has(id)) ifTrue { (byKey get(id)) append(j) } ifFalse { byKey set(id, [j]) }
+            }
+        }
+
+        // the output rows: left row index li at(r) and right row index ri at(r),
+        // either nil when that side has no row
+        li = []
+        ri = []
+        lcols = lk map { |k| (_cols get(k)) _values }
+        (how == "right") ifTrue {
+            // the right frame's order: left rows by key, then walk the right rows
+            byLeft = Dict clone
+            _nrows times { |i|
+                id = DataFrameGroups _rowId(lcols, i, nil)
+                (id != nil) ifTrue {
+                    (byLeft has(id)) ifTrue { (byLeft get(id)) append(i) } ifFalse { byLeft set(id, [i]) }
+                }
+            }
+            other rows times { |j|
+                id = DataFrameGroups _rowId(rcols, j, nil)
+                ((id != nil) && (byLeft has(id))) ifTrue {
+                    (byLeft get(id)) each { |i| li append(i); ri append(j) }
+                } ifFalse {
+                    li append(nil)
+                    ri append(j)
+                }
+            }
+        } ifFalse {
+            matched = self _nils(other rows)
+            _nrows times { |i|
+                id = DataFrameGroups _rowId(lcols, i, nil)
+                ((id != nil) && (byKey has(id))) ifTrue {
+                    (byKey get(id)) each { |j|
+                        li append(i)
+                        ri append(j)
+                        matched setAt(j, true)
+                    }
+                } ifFalse {
+                    (how != "inner") ifTrue { li append(i); ri append(nil) }
+                }
+            }
+            (how == "outer") ifTrue {
+                other rows times { |j| ((matched at(j)) == nil) ifTrue { li append(nil); ri append(j) } }
+            }
+        }
+        nout = li size
+
+        // columns: the left frame's, then the right frame's
+        rightKey = Dict clone
+        shared ifTrue { rk each { |k| rightKey set(k, true) } }
+        rnames = (other names) filter { |n| (rightKey has(n)) not }
+        lset = self _colSet(_cols keys)
+        rset = self _colSet(rnames)
+        out = Dict clone
+        (_cols keys) each { |n|
+            vals = (_cols get(n)) _values
+            col = []
+            ((shared) && (rightKey has(n))) ifTrue {
+                // a shared key: from whichever side the row has
+                rv = (other col(n)) _values
+                nout times { |r|
+                    i = li at(r)
+                    col append((i != nil) ifTrue { vals at(i) } ifFalse { rv at(ri at(r)) })
+                }
+            } ifFalse {
+                nout times { |r|
+                    i = li at(r)
+                    col append((i != nil) ifTrue { vals at(i) } ifFalse { nil })
+                }
+            }
+            name = (rset has(n)) ifTrue { n + (sfx at(0)) } ifFalse { n }
+            out set(name, col)
+        }
+        rnames each { |n|
+            vals = (other col(n)) _values
+            name = (lset has(n)) ifTrue { n + (sfx at(1)) } ifFalse { n }
+            (out has(name)) ifTrue { raise("DataFrame join: two columns would be named '" + name + "'; choose other suffixes") }
+            col = []
+            nout times { |r|
+                j = ri at(r)
+                col append((j != nil) ifTrue { vals at(j) } ifFalse { nil })
+            }
+            out set(name, col)
+        }
+        f = DataFrame fromColumns(out)
+        (out size == 0) ifTrue { f _nrows = nout }
+        f
     }
 
     // The rows of both; columns are matched by name, and one only one side

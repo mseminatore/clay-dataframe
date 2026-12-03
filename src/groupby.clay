@@ -1,0 +1,203 @@
+// DataFrameGroups: the rows of a DataFrame split by the values of key columns,
+// made by DataFrame groupBy.
+//
+//   g = df groupBy("team")
+//   g size                                    // team, size: rows per team
+//   g mean                                    // team and the mean of each numeric column
+//   g agg(#{age: ["min", "max"], score: "mean", name: { |s| s first }})
+//   g get("a")                                // the rows of team "a"
+//
+// One row per group, sorted by the keys (nil last), or in order of first
+// appearance with groupBy(keys, #{sort: false}). A nil key is a group of its own.
+
+DataFrameGroups = Object clone {
+    _frame = nil
+    _keys = nil       // key column names
+    _groups = nil     // [[key values], [row indices]] per group, in output order
+
+    // the summaries agg knows by name
+    _fnNames = ["size", "count", "sum", "mean", "median", "min", "max", "std", "var", "first", "last", "nunique"]
+
+    _make(frame, keys, opts) {
+        g = DataFrameGroups clone
+        g _frame = frame
+        g _keys = keys
+        cols = keys map { |k| (frame col(k)) _values }
+        index = Dict clone
+        groups = []
+        frame rows times { |i|
+            id = DataFrameGroups _rowId(cols, i, "~")
+            (index has(id)) ifTrue {
+                ((groups at(index get(id))) at(1)) append(i)
+            } ifFalse {
+                index set(id, groups size)
+                groups append([cols map { |c| c at(i) }, [i]])
+            }
+        }
+        sorted = ((opts == nil) || (opts has("sort") not) || (opts get("sort") == true))
+        (sorted && (groups size > 1)) ifTrue {
+            d = Dict clone
+            keys size times { |j| d set(keys at(j), groups map { |gr| (gr at(0)) at(j) }) }
+            order = (DataFrame fromColumns(d)) _sortOrder(keys, keys map { |k| false })
+            groups = order map { |o| groups at(o) }
+        }
+        g _groups = groups
+        g
+    }
+
+    // One string for a row's key values: equal values (3 and 3.0 too) give
+    // equal ids, and nil differs from every value
+    _id(vals) {
+        (vals map { |v| (v == nil) ifTrue { "~" } ifFalse { Series _key(v) } }) join("\x1f")
+    }
+
+    // The id of row i's values in the key columns cols (Arrays). A nil value
+    // gives nilId (nil: the row has no id at all, as join wants). One key
+    // column, the usual case, needs no Array or join.
+    _rowId(cols, i, nilId) {
+        (cols size == 1) ifTrue {
+            v = (cols at(0)) at(i)
+            return (v == nil) ifTrue { nilId } ifFalse { Series _key(v) }
+        }
+        parts = []
+        cols each { |c|
+            v = c at(i)
+            (v == nil) ifTrue {
+                (nilId == nil) ifTrue { return nil }
+                parts append(nilId)
+            } ifFalse {
+                parts append(Series _key(v))
+            }
+        }
+        parts join("\x1f")
+    }
+
+    keyNames() { [] + _keys }
+    ngroups() { _groups size }
+
+    // The key columns, one row per group
+    keys() { self _keyFrame }
+
+    _keyFrame() {
+        d = Dict clone
+        _keys size times { |j| d set(_keys at(j), _groups map { |gr| (gr at(0)) at(j) }) }
+        DataFrame fromColumns(d)
+    }
+
+    // The rows of one group: get("a"), or get(["a", 2020]) for two keys
+    get(key) {
+        vals = ((key != nil) && (key type == "Array")) ifTrue { key } ifFalse { [key] }
+        (vals size != _keys size) ifTrue {
+            raise("DataFrameGroups get: expected ${_keys size} key values, got ${vals size}")
+        }
+        id = DataFrameGroups _id(vals)
+        found = _groups find { |gr| DataFrameGroups _id(gr at(0)) == id }
+        (found == nil) ifTrue { raise("DataFrameGroups get: no group " + vals toString) }
+        _frame take(found at(1))
+    }
+
+    // block(keyDict, frame) for each group
+    each(block) {
+        _groups each { |gr|
+            kd = Dict clone
+            _keys size times { |j| kd set(_keys at(j), (gr at(0)) at(j)) }
+            block(kd, _frame take(gr at(1)))
+        }
+        self
+    }
+
+    // ---- summaries: the key columns, then one column per result ----
+
+    // rows per group
+    size() {
+        f = self _keyFrame
+        f withColumn("size", _groups map { |gr| (gr at(1)) size })
+    }
+
+    // non-nil values per column, for every column but the keys
+    count() { self _each("count", false) }
+    sum() { self _each("sum", true) }
+    mean() { self _each("mean", true) }
+    median() { self _each("median", true) }
+    min() { self _each("min", true) }
+    max() { self _each("max", true) }
+    std() { self _each("std", true) }
+    var() { self _each("var", true) }
+    first() { self _each("first", false) }
+    last() { self _each("last", false) }
+    nunique() { self _each("nunique", false) }
+
+    _valueNames(numericOnly) {
+        isKey = Dict clone
+        _keys each { |k| isKey set(k, true) }
+        (_frame names) filter { |n|
+            (isKey has(n)) not && ((numericOnly not) || ((_frame col(n)) isNumeric))
+        }
+    }
+
+    _each(fname, numericOnly) {
+        spec = Dict clone
+        (self _valueNames(numericOnly)) each { |n| spec set(n, fname) }
+        self agg(spec)
+    }
+
+    // #{col: "mean"}            → column col
+    // #{col: ["min", "max"]}    → columns col_min, col_max
+    // #{col: { |series| ... }}  → column col, the block's result for each group
+    // Names are those of _fnNames. "size" counts rows, so any column will do.
+    agg(spec) {
+        ((spec == nil) || (spec type != "Dict")) ifTrue {
+            raise("DataFrameGroups agg: expected a Dict of column → function name(s) or block")
+        }
+        out = Dict clone
+        keyFrame = self _keyFrame
+        keyFrame names each { |k| out set(k, (keyFrame col(k)) _values) }
+        spec each { |col, how|
+            src = _frame col(col)
+            parts = []
+            names = []
+            ((how != nil) && (how type == "Array")) ifTrue {
+                how each { |h| parts append(h); names append(col + "_" + DataFrameGroups _label(h)) }
+            } ifFalse {
+                parts append(how)
+                names append(col)
+            }
+            parts size times { |p|
+                name = names at(p)
+                (out has(name)) ifTrue { raise("DataFrameGroups agg: column '" + name + "' would appear twice") }
+                fn = parts at(p)
+                out set(name, _groups map { |gr| DataFrameGroups _apply(src take(gr at(1)), fn) })
+            }
+        }
+        DataFrame fromColumns(out)
+    }
+
+    _label(how) {
+        (how type == "String") ifTrue { return how }
+        raise("DataFrameGroups agg: a list may hold only function names, not " + how type)
+    }
+
+    _apply(s, how) {
+        (how == nil) ifTrue { raise("DataFrameGroups agg: no function given") }
+        (how type == "Block") ifTrue { return how(s) }
+        (how type != "String") ifTrue { raise("DataFrameGroups agg: expected a function name or block, got " + how type) }
+        (how == "size") ifTrue { return s size }
+        (how == "count") ifTrue { return s count }
+        (how == "sum") ifTrue { return s sum }
+        (how == "mean") ifTrue { return s mean }
+        (how == "median") ifTrue { return s median }
+        (how == "min") ifTrue { return s min }
+        (how == "max") ifTrue { return s max }
+        (how == "std") ifTrue { return s std }
+        (how == "var") ifTrue { return s var }
+        (how == "first") ifTrue { return s first }
+        (how == "last") ifTrue { return s last }
+        (how == "nunique") ifTrue { return s nunique }
+        raise("DataFrameGroups agg: unknown function '" + how + "' (" + (DataFrameGroups _fnNames) join(", ") + ")")
+    }
+
+    toString() {
+        "DataFrameGroups by " + _keys join(", ") + ": ${_groups size} groups of " +
+            "${_frame rows} rows"
+    }
+}

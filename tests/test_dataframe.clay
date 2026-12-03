@@ -497,4 +497,126 @@ Test describe("DataFrame") {
     }
 }
 
+staff = DataFrame fromColumns(#{
+    name: ["Ada", "Alan", "Grace", "Linus", "Barbara", "Ken"],
+    age: [36, 41, 85, nil, 41, 70],
+    team: ["b", "a", "b", "a", nil, "b"]
+})
+teams = DataFrame fromColumns(#{team: ["a", "b", "c"], lead: ["Alan", "Grace", "Zed"], age: [1, 2, 3]})
+
+Test describe("DataFrameGroups") {
+    g = staff groupBy("team")
+    Test it("splits rows by key, sorted, nil last") {
+        Test assertEqual(g ngroups, 3)
+        Test assertEqual(g keys col("team") toArray, ["a", "b", nil])
+        Test assertEqual(g keyNames, ["team"])
+    }
+    Test it("keeps first-appearance order on request") {
+        Test assertEqual(staff groupBy("team", #{sort: false}) keys col("team") toArray, ["b", "a", nil])
+    }
+    Test it("counts rows and non-nil values") {
+        Test assertEqual(g size col("size") toArray, [2, 3, 1])
+        c = g count
+        Test assertEqual(c names, ["team", "name", "age"])
+        Test assertEqual(c col("age") toArray, [1, 3, 1])
+    }
+    Test it("reduces the numeric columns") {
+        m = g mean
+        Test assertEqual(m names, ["team", "age"])
+        assertNear(m col("age") at(1), 63.666667)
+        Test assertEqual(g sum col("age") toArray, [41, 191, 41])
+        Test assertEqual(g max col("age") toArray, [41, 85, 41])
+        Test assertEqual(g first col("name") toArray, ["Alan", "Ada", "Barbara"])
+        Test assertEqual(g nunique col("age") toArray, [1, 3, 1])
+    }
+    Test it("aggregates by name, list of names or block") {
+        a = g agg(#{age: ["min", "max"], name: { |s| s toArray join("/") }})
+        Test assertEqual(a names, ["team", "age_min", "age_max", "name"])
+        Test assertEqual(a col("age_min") toArray, [41, 36, 41])
+        Test assertEqual(a col("name") toArray, ["Alan/Linus", "Ada/Grace/Ken", "Barbara"])
+        Test assertEqual(g agg(#{name: "size"}) col("name") toArray, [2, 3, 1])
+    }
+    Test it("rejects unknown functions and columns") {
+        err = Test assertRaises({ g agg(#{age: "average"}) })
+        Test assertTrue(err message contains("mean"))
+        Test assertRaises({ g agg(#{height: "mean"}) })
+        Test assertRaises({ g agg(#{age: [{ |s| 1 }]}) })
+        Test assertRaises({ staff groupBy("nope") })
+    }
+    Test it("groups by several keys") {
+        df = DataFrame fromColumns(#{k1: ["x", "y", "x", "x"], k2: [2, 1, 1, 2], v: [1, 2, 3, 4]})
+        s = df groupBy(["k1", "k2"]) sum
+        Test assertEqual(s col("k1") toArray, ["x", "x", "y"])
+        Test assertEqual(s col("k2") toArray, [1, 2, 1])
+        Test assertEqual(s col("v") toArray, [3, 5, 2])
+        Test assertEqual(df groupBy(["k1", "k2"]) get(["x", 2]) col("v") toArray, [1, 4])
+    }
+    Test it("treats 3 and 3.0 as one key") {
+        df = DataFrame fromColumns(#{k: [3, 3.0, 4], v: [1, 2, 3]})
+        Test assertEqual(df groupBy("k") ngroups, 2)
+    }
+    Test it("gets one group and walks them all") {
+        Test assertEqual(g get("a") col("name") toArray, ["Alan", "Linus"])
+        Test assertEqual(g get(nil) col("name") toArray, ["Barbara"])
+        Test assertRaises({ g get("z") })
+        seen = []
+        g each { |k, f| seen append((k get("team") ?? "-") + f rows toString) }
+        Test assertEqual(seen, ["a2", "b3", "-1"])
+    }
+}
+
+Test describe("join") {
+    Test it("inner: matching rows, in the left frame's order") {
+        j = staff join(teams, #{on: "team"})
+        Test assertEqual(j names, ["name", "age_x", "team", "lead", "age_y"])
+        Test assertEqual(j col("name") toArray, ["Ada", "Alan", "Grace", "Linus", "Ken"])
+        Test assertEqual(j col("lead") toArray, ["Grace", "Alan", "Grace", "Alan", "Grace"])
+    }
+    Test it("left: keeps unmatched left rows; nil keys match nothing") {
+        j = staff join(teams, #{on: "team", how: "left"})
+        Test assertEqual(j rows, 6)
+        Test assertEqual(j row(4) get("name"), "Barbara")
+        Test assertEqual(j row(4) get("lead"), nil)
+    }
+    Test it("right: the right frame's order, the shared key from either side") {
+        j = staff join(teams, #{on: "team", how: "right"})
+        Test assertEqual(j col("team") toArray, ["a", "a", "b", "b", "b", "c"])
+        Test assertEqual(j row(5) get("name"), nil)
+        Test assertEqual(j row(5) get("lead"), "Zed")
+    }
+    Test it("outer: left rows, then the unmatched right rows") {
+        j = staff join(teams, #{on: "team", how: "outer"})
+        Test assertEqual(j rows, 7)
+        Test assertEqual(j row(6) get("team"), "c")
+    }
+    Test it("matches every pair for repeated keys") {
+        a = DataFrame fromColumns(#{k: [1, 1], x: ["p", "q"]})
+        b = DataFrame fromColumns(#{k: [1, 1], y: ["r", "s"]})
+        j = a join(b, #{on: "k"})
+        Test assertEqual(j col("x") toArray, ["p", "p", "q", "q"])
+        Test assertEqual(j col("y") toArray, ["r", "s", "r", "s"])
+    }
+    Test it("joins on several keys and differently named keys") {
+        a = DataFrame fromColumns(#{y: [2020, 2021], q: [1, 1], v: [10, 20]})
+        b = DataFrame fromColumns(#{y: [2021, 2020], q: [1, 1], w: ["b", "a"]})
+        Test assertEqual(a join(b, #{on: ["y", "q"]}) col("w") toArray, ["a", "b"])
+        users = DataFrame fromColumns(#{id: [1, 2], name: ["x", "y"]})
+        posts = DataFrame fromColumns(#{userId: [2, 2, 1], title: ["t1", "t2", "t3"]})
+        j = posts join(users, #{leftOn: "userId", rightOn: "id"})
+        Test assertEqual(j names, ["userId", "title", "id", "name"])
+        Test assertEqual(j col("name") toArray, ["y", "y", "x"])
+    }
+    Test it("uses the suffixes given") {
+        j = staff join(teams, #{on: "team", suffixes: ["", "_team"]})
+        Test assertEqual(j names, ["name", "age", "team", "lead", "age_team"])
+    }
+    Test it("explains bad options") {
+        Test assertRaises({ staff join(teams, #{on: "team", how: "cross"}) })
+        Test assertRaises({ staff join(teams, #{leftOn: "team"}) })
+        Test assertRaises({ staff join(teams, #{on: "lead"}) })
+        Test assertRaises({ staff join(teams, #{on: "team", suffixes: ["", ""]}) })
+        Test assertRaises({ staff join([1], #{on: "team"}) })
+    }
+}
+
 Test run

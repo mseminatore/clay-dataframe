@@ -23,9 +23,9 @@ df valueCounts("team") println
 df describe println                 // count, mean, std, min, quartiles, max
 ```
 
-Two objects: a `Series` is one column (an Array of values with a name and a dtype), and a
-`DataFrame` is a table of Series of equal length. Every operation returns a new object and
-leaves the receiver as it was. `nil` means a missing value. Rows are numbered `0..rows-1`
+A `Series` is one column (an Array of values with a name and a dtype), a `DataFrame` is a table
+of Series of equal length, and `groupBy` gives a `DataFrameGroups`. Every operation returns a new
+object and leaves the receiver as it was. `nil` means a missing value. Rows are numbered `0..rows-1`
 (there is no row index), and a row read out is a Dict of column name to value.
 
 ## Series
@@ -70,10 +70,52 @@ them whole.)
 df = df withColumn("senior", { |r| (r get("age") ?? 0) > 60 })
 ```
 
+## Grouping
+
+`df groupBy("team")` (or an Array of key columns) gives a `DataFrameGroups`. Its summaries return
+a DataFrame with the key columns and one row per group, sorted by key with nil last
+(`groupBy(keys, #{sort: false})` keeps the order in which groups first appear). A nil key is a
+group of its own.
+
+```clay
+g = df groupBy("team")
+g size                      // team, size: rows per group
+g mean                      // team and the mean of each numeric column
+g agg(#{age: ["min", "max"], name: { |s| s toArray join("/") }})
+//    team  age_min  age_max  name
+// 0  a          36       85  Ada/Grace
+// 1  b          41       41  Alan/Linus
+g get("a")                  // the rows of one group (get(["a", 2020]) for two keys)
+g each { |key, rows| ... }  // key is a Dict of the key values
+```
+
+| Method | Gives |
+|--------|-------|
+| `size` | rows per group |
+| `count` | non-nil values per column |
+| `sum`, `mean`, `median`, `min`, `max`, `std`, `var` | over the numeric columns |
+| `first`, `last`, `nunique` | over every column |
+| `agg(#{col: how})` | `how` is one of those names, an Array of them (columns `col_min`, `col_max`, ...), or a block given the group's Series |
+| `keys`, `keyNames`, `ngroups`, `get(key)`, `each { \|keyDict, frame\| }` | the groups themselves |
+
+## Joining
+
+```clay
+orders join(customers, #{on: "customerId", how: "left"})
+posts join(users, #{leftOn: "userId", rightOn: "id"})
+sales join(targets, #{on: ["region", "year"], suffixes: ["", "_target"]})
+```
+
+`how` is `"inner"` (the default), `"left"`, `"right"` or `"outer"`. Rows come in the left frame's
+order, each with its matches in the right frame's order (`"right"` follows the right frame;
+`"outer"` adds the unmatched right rows at the end). With `on`, the key columns appear once;
+other columns both frames have get the suffixes, `["_x", "_y"]` by default. A nil key matches
+nothing, as in SQL, and `3` matches `3.0`.
+
 ## Coming next
 
-`groupBy` / `agg`, `join`, CSV and `Db` loading and saving, `shuffle` / `split` / `sample`, and
-hand-offs to the `plot` and `ann` bricks.
+CSV and `Db` loading and saving, `shuffle` / `split` / `sample`, and hand-offs to the `plot` and
+`ann` bricks.
 
 ## Develop
 

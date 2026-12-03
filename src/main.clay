@@ -7,7 +7,9 @@
 //   df where(df col("age") gt(40)) println
 //   df col("age") mean println              // 54
 //
-// Provides two objects: Series (one column) and DataFrame (a table of them).
+// Provides Series (one column), DataFrame (a table of them) and
+// DataFrameGroups (what DataFrame groupBy gives).
 
 import("series.clay")
 import("frame.clay")
+import("groupby.clay")

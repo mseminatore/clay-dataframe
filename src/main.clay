@@ -10,6 +10,8 @@
 // Provides Series (one column), DataFrame (a table of them) and
 // DataFrameGroups (what DataFrame groupBy gives).
 
+import("stdlib/csv")
 import("series.clay")
 import("frame.clay")
 import("groupby.clay")
+import("random.clay")

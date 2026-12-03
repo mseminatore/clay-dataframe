@@ -619,4 +619,147 @@ Test describe("join") {
     }
 }
 
+Test describe("CSV") {
+    Test it("infers int, float, bool and text columns") {
+        df = DataFrame parseCsv("i,f,b,s,m\n1,2.5,true,x,1\n-2,3,FALSE,y,a\n+3,1e2,True,z,2.5\n")
+        Test assertEqual(df types, #{i: "int", f: "float", b: "bool", s: "string", m: "string"})
+        Test assertEqual(df col("i") toArray, [1, -2, 3])
+        Test assertEqual(df col("f") toArray, [2.5, 3.0, 100.0])
+        Test assertEqual(df col("b") toArray, [true, false, true])
+    }
+    Test it("reads missing values as nil") {
+        df = DataFrame parseCsv("a,b\n1,NA\n,x\nnull,N/A\n")
+        Test assertEqual(df col("a") toArray, [1, nil, nil])
+        Test assertEqual(df col("b") toArray, [nil, "x", nil])
+        df = DataFrame parseCsv("a\n-\n1\n", #{nil: ["-"]})
+        Test assertEqual(df col("a") toArray, [nil, 1])
+    }
+    Test it("reads quoted fields, CRLF and blank lines") {
+        df = DataFrame parseCsv("n,t\r\n1,\"x, \"\"y\"\"\"\r\n\r\n2,\"a\nb\"\r\n")
+        Test assertEqual(df col("t") toArray, ["x, \"y\"", "a\nb"])
+        Test assertEqual(df rows, 2)
+    }
+    Test it("reads without a header, with names, another separator and set types") {
+        df = DataFrame parseCsv("1;2\n3;4", #{header: false, sep: ";"})
+        Test assertEqual(df names, ["c0", "c1"])
+        Test assertEqual(df col("c1") toArray, [2, 4])
+        df = DataFrame parseCsv("1,2", #{header: false, names: ["a", "b"]})
+        Test assertEqual(df row(0), #{a: 1, b: 2})
+        df = DataFrame parseCsv("zip,n\n02134,1\n", #{types: #{zip: "string"}})
+        Test assertEqual(df col("zip") at(0), "02134")
+        Test assertEqual(DataFrame parseCsv("a\n1", #{infer: false}) col("a") at(0), "1")
+    }
+    Test it("fills short lines with nil") {
+        df = DataFrame parseCsv("a,b,c\n1\n2,3,4\n")
+        Test assertEqual(df col("c") toArray, [nil, 4])
+    }
+    Test it("reads an integer too long for 62 bits as a float") {
+        df = DataFrame parseCsv("n\n123456789012345678901\n")
+        Test assertEqual(df col("n") dtype, "float")
+    }
+    Test it("rejects bad options") {
+        Test assertRaises({ DataFrame parseCsv("a,a\n1,2") })
+        Test assertRaises({ DataFrame parseCsv("a\n1", #{types: #{b: "int"}}) })
+        Test assertRaises({ DataFrame parseCsv("a\nx", #{types: #{a: "int"}}) })
+        Test assertRaises({ DataFrame parseCsv("") })
+        Test assertRaises({ DataFrame readCsv("/no/such/file.csv") })
+    }
+    Test it("writes CSV that reads back the same") {
+        df = DataFrame fromColumns(#{name: ["Ada", "O'Neil, \"Al\""], f: [3.0, nil], b: [true, false]})
+        text = df toCsv
+        Test assertEqual(text, "name,f,b\nAda,3.0,true\n\"O'Neil, \"\"Al\"\"\",,false\n")
+        Test assertEqual(DataFrame parseCsv(text), df)
+        Test assertEqual(DataFrame parseCsv(text) col("f") dtype, "float")
+        Test assertEqual(df toCsv(#{header: false, sep: ";"}), "Ada;3.0;true\n\"O'Neil, \"\"Al\"\"\";;false\n")
+    }
+    Test it("writes and reads a file") {
+        path = File tempDir + "/dataframe_test.csv"
+        people writeCsv(path)
+        Test assertEqual(DataFrame readCsv(path), people)
+        File delete(path)
+    }
+}
+
+Test describe("Db") {
+    Test it("writes a table and reads it back") {
+        db = Db open(":memory:")
+        people toDb(db, "people")
+        back = DataFrame query(db, "SELECT * FROM people")
+        Test assertEqual(back, people)
+        db close
+    }
+    Test it("stores booleans as 1 and 0, nil as NULL, and quotes names and text") {
+        db = Db open(":memory:")
+        df = DataFrame fromColumns(#{"odd name": ["it's", nil], flag: [true, false]})
+        df toDb(db, "my \"table\"")
+        rows = db query("SELECT * FROM \"my \"\"table\"\"\"")
+        Test assertEqual(rows at(0) get("odd name"), "it's")
+        Test assertEqual(rows at(1) get("odd name"), nil)
+        Test assertEqual(rows at(0) get("flag"), 1)
+        db close
+    }
+    Test it("fails, replaces or appends when the table exists") {
+        db = Db open(":memory:")
+        people toDb(db, "p")
+        err = Test assertRaises({ people toDb(db, "p") })
+        Test assertTrue(err message contains("exists"))
+        people head(2) toDb(db, "p", #{ifExists: "replace"})
+        Test assertEqual(DataFrame query(db, "SELECT * FROM p") rows, 2)
+        people toDb(db, "p", #{ifExists: "append"})
+        Test assertEqual(DataFrame query(db, "SELECT * FROM p") rows, 7)
+        Test assertRaises({ people toDb(db, "p", #{ifExists: "merge"}) })
+        db close
+    }
+    Test it("rolls back when SQLite rejects a row") {
+        db = Db open(":memory:")
+        db exec("CREATE TABLE t (name TEXT NOT NULL)")
+        df = DataFrame fromColumns(#{name: ["a", nil]})
+        err = Test assertRaises({ df toDb(db, "t", #{ifExists: "append"}) })
+        Test assertTrue(err message contains("NOT NULL"))
+        Test assertEqual(DataFrame query(db, "SELECT * FROM t") rows, 0)
+        db close
+    }
+    Test it("raises for a bad query") {
+        db = Db open(":memory:")
+        Test assertRaises({ DataFrame query(db, "SELECT * FROM nope") }, "DbError")
+        db close
+    }
+}
+
+Test describe("random order") {
+    Test it("repeats with a seed") {
+        a = DataFrameRandom new(42)
+        b = DataFrameRandom new(42)
+        Test assertEqual((1..5) map { |i| a next }, (1..5) map { |i| b next })
+        r = DataFrameRandom new(7)
+        vals = (1..200) map { |i| r below(6) }
+        Test assertTrue((vals min == 0) && (vals max == 5))
+        f = (DataFrameRandom new(1)) float
+        Test assertTrue((f >= 0) && (f < 1))
+    }
+    Test it("shuffles all the rows, the same way for the same seed") {
+        df = DataFrame fromColumns(#{n: 1..50})
+        a = df shuffle(#{seed: 3}) col("n") toArray
+        Test assertEqual(a, df shuffle(#{seed: 3}) col("n") toArray)
+        Test assertNotEqual(a, df col("n") toArray)
+        Test assertNotEqual(a, df shuffle(#{seed: 4}) col("n") toArray)
+        Test assertEqual(a sort, (1..50) toArray)
+    }
+    Test it("samples with and without replacement") {
+        df = DataFrame fromColumns(#{n: 1..10})
+        s = df sample(4, #{seed: 1}) col("n") toArray
+        Test assertEqual(s size, 4)
+        Test assertEqual(s unique size, 4)
+        Test assertEqual(df sample(30, #{seed: 1, replace: true}) rows, 30)
+        Test assertRaises({ df sample(11) })
+    }
+    Test it("splits by a fraction, in order") {
+        df = DataFrame fromColumns(#{n: (1..768) toArray})
+        [a, b] = df split(0.8)
+        Test assertEqual([a rows, b rows], [614, 154])
+        Test assertEqual(b col("n") first, 615)
+        Test assertRaises({ df split(1.5) })
+    }
+}
+
 Test run

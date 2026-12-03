@@ -502,6 +502,233 @@ DataFrame = Object clone {
         lines join("\n")
     }
 
+    // ---- random order ----
+
+    _rng(opts) {
+        DataFrameRandom new((opts == nil) ifTrue { nil } ifFalse { opts get("seed") })
+    }
+
+    // The rows in random order; #{seed: 42} repeats the same order
+    shuffle(opts = nil) {
+        self take((self _rng(opts)) shuffled(Series _iota(_nrows)))
+    }
+
+    // n random rows (#{seed}, #{replace: true} to allow repeats)
+    sample(n, opts = nil) {
+        rng = self _rng(opts)
+        repl = (opts != nil) && (opts get("replace") == true)
+        repl ifTrue {
+            ((n > 0) && (_nrows == 0)) ifTrue { raise("DataFrame sample: no rows to sample from") }
+            return self take((Series _iota(n)) map { |i| rng below(_nrows) })
+        }
+        (n > _nrows) ifTrue { raise("DataFrame sample: ${n} rows asked for, ${_nrows} there (use #{replace: true})") }
+        self take(((rng shuffled(Series _iota(_nrows))) slice(0, n)))
+    }
+
+    // [the first fraction of the rows, the rest], in order: shuffle first for
+    // a random split. split(0.8) of 768 rows gives 614 and 154.
+    split(fraction) {
+        ((fraction < 0) || (fraction > 1)) ifTrue { raise("DataFrame split: fraction must be between 0 and 1") }
+        k = Math round(_nrows * fraction)
+        [self slice(0, k), self slice(k)]
+    }
+
+    // ---- CSV ----
+
+    // DataFrame readCsv("data.csv", opts); opts as for parseCsv
+    readCsv(path, opts = nil) {
+        (File exists(path)) ifFalse { raise("DataFrame readCsv: no file " + path) }
+        DataFrame parseCsv(File read(path), opts)
+    }
+
+    // CSV text to a DataFrame (read with stdlib/csv: quoted fields, "" inside
+    // quotes, \n or \r\n; blank lines skipped). opts:
+    //   header: false    the first line is data (default true: column names)
+    //   names: [...]     column names (with a header line: replaces them)
+    //   sep: ";"         the separator (one byte, default ",")
+    //   nil: [...]       the texts that mean missing (default "", NA, N/A, NaN, nan, null, NULL)
+    //   types: #{c: "string"}  a column's type, not inferred ("int", "float", "string", "bool")
+    //   infer: false     keep every column as text
+    // A column is int when every value is an integer, float when every value
+    // is a number, bool when every value is true or false, and text otherwise.
+    parseCsv(text, opts = nil) {
+        o = opts ?? #{}
+        rows = Csv parse(text, #{sep: o get("sep") ?? ","})
+        header = (o has("header")) ifTrue { o get("header") == true } ifFalse { true }
+        names = nil
+        header ifTrue {
+            (rows size == 0) ifTrue { raise("DataFrame parseCsv: no header line") }
+            names = rows at(0)
+            rows = rows slice(1)
+        }
+        (o has("names")) ifTrue { names = o get("names") }
+        (names == nil) ifTrue {
+            width = rows reduce(0) { |acc, r| Math max(acc, r size) }
+            names = (Series _iota(width)) map { |i| "c" + i toString }
+        }
+        seen = Dict clone
+        names each { |n|
+            (seen has(n)) ifTrue { raise("DataFrame parseCsv: column '" + n + "' appears twice") }
+            seen set(n, true)
+        }
+        missing = Dict clone
+        (o get("nil") ?? ["", "NA", "N/A", "NaN", "nan", "null", "NULL"]) each { |m| missing set(m, true) }
+        types = o get("types") ?? #{}
+        types keys each { |k| (seen has(k)) ifFalse { raise("DataFrame parseCsv: types names an unknown column '" + k + "'") } }
+        infer = (o has("infer")) ifTrue { o get("infer") == true } ifFalse { true }
+        width = names size
+        d = Dict clone
+        width times { |j|
+            raw = rows map { |r|
+                v = (j < r size) ifTrue { r at(j) } ifFalse { nil }
+                ((v == nil) || (missing has(v))) ifTrue { nil } ifFalse { v }
+            }
+            n = names at(j)
+            t = types get(n)
+            (t != nil) ifTrue {
+                d set(n, (Series _make(raw, n, "string")) cast(t) _values)
+            } ifFalse {
+                d set(n, infer ifTrue { DataFrame _inferText(raw) } ifFalse { raw })
+            }
+        }
+        f = DataFrame fromColumns(d)
+        (width == 0) ifTrue { f _nrows = rows size }
+        f
+    }
+
+    // Text values (nil for missing) to ints, floats or booleans when every
+    // value is one; otherwise the text as it is
+    _inferText(raw) {
+        kind = "int"
+        raw each { |v|
+            (v != nil) ifTrue {
+                t = v trim
+                (kind == "int") ifTrue {
+                    (t test("^[+-]?[0-9]+$")) ifFalse { kind = "float" }
+                }
+                (kind == "float") ifTrue {
+                    (DataFrame _isFloatText(t)) ifFalse { kind = "bool" }
+                }
+                (kind == "bool") ifTrue {
+                    l = t lower
+                    ((l == "true") || (l == "false")) ifFalse { return raw }
+                }
+            }
+        }
+        (kind == "int") ifTrue {
+            return raw map { |v|
+                (v == nil) ifTrue { nil } ifFalse {
+                    t = v trim
+                    // an integer too long for 62 bits is read as a float
+                    (t length > 18) ifTrue { t toFloat } ifFalse { (t test("^[+]")) ifTrue { (t slice(1)) toInt } ifFalse { t toInt } }
+                }
+            }
+        }
+        (kind == "float") ifTrue {
+            return raw map { |v| (v == nil) ifTrue { nil } ifFalse { (v trim) toFloat } }
+        }
+        raw map { |v| (v == nil) ifTrue { nil } ifFalse { (v trim lower) == "true" } }
+    }
+
+    _isFloatText(t) {
+        (t test("^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$")) ifTrue { return true }
+        l = t lower
+        (l == "inf") || (l == "-inf") || (l == "+inf")
+    }
+
+    // The frame as CSV text (stdlib/csv), ending with a line break. opts: sep
+    // (default ","), header: false to leave out the names line. nil is an
+    // empty field, and a float keeps its ".0" so the column reads back as floats.
+    toCsv(opts = nil) {
+        o = opts ?? #{}
+        header = (o has("header")) ifTrue { o get("header") == true } ifFalse { true }
+        cols = (_cols keys) map { |k| _cols get(k) }
+        rows = header ifTrue { [_cols keys] } ifFalse { [] }
+        _nrows times { |i|
+            rows append(cols map { |s|
+                v = s _values at(i)
+                (v == nil) ifTrue { nil } ifFalse { Series format(v, s dtype) }
+            })
+        }
+        (rows size == 0) ifTrue { return "" }
+        (Csv stringify(rows, #{sep: o get("sep") ?? ","})) + "\n"
+    }
+
+    writeCsv(path, opts = nil) {
+        File write(path, self toCsv(opts))
+        self
+    }
+
+    // ---- SQLite (Db) ----
+
+    // DataFrame query(db, "SELECT ..."): the result rows as a frame
+    query(db, sql) {
+        DataFrame fromRows(db query(sql))
+    }
+
+    // Writes the rows to a table, in one transaction. opts ifExists:
+    // "fail" (default: raise if the table is there), "replace" (drop it
+    // first) or "append" (add to it). A new table gets INTEGER, REAL or TEXT
+    // columns from the dtypes; booleans are stored as 1 and 0.
+    toDb(db, table, opts = nil) {
+        mode = ((opts == nil) ifTrue { nil } ifFalse { opts get("ifExists") }) ?? "fail"
+        ((mode != "fail") && (mode != "replace") && (mode != "append")) ifTrue {
+            raise("DataFrame toDb: ifExists must be fail, replace or append, not " + mode toString)
+        }
+        qt = DataFrame _sqlName(table)
+        exists = (db query("SELECT name FROM sqlite_master WHERE type='table' AND name='" + Db escape(table) + "'")) size > 0
+        (exists && (mode == "fail")) ifTrue {
+            raise("DataFrame toDb: table '" + table + "' exists (ifExists: replace or append)")
+        }
+        // Db raises DbError for a statement SQLite rejects
+        run = { |sql| db exec(sql) }
+        run value("BEGIN")
+        result = try {
+            (exists && (mode == "replace")) ifTrue { run value("DROP TABLE " + qt) }
+            ((exists not) || (mode == "replace")) ifTrue {
+                defs = (_cols keys) map { |k|
+                    dt = (_cols get(k)) dtype
+                    st = ((dt == "int") || (dt == "bool")) ifTrue { "INTEGER" } ifFalse { (dt == "float") ifTrue { "REAL" } ifFalse { "TEXT" } }
+                    DataFrame _sqlName(k) + " " + st
+                }
+                run value("CREATE TABLE " + qt + " (" + defs join(", ") + ")")
+            }
+            cols = (_cols keys) map { |k| _cols get(k) }
+            colList = ((_cols keys) map { |k| DataFrame _sqlName(k) }) join(", ")
+            // many rows per INSERT, well under SQLite's statement limits
+            start = 0
+            { start < _nrows } whileTrue {
+                stop = Math min(_nrows, start + 200)
+                tuples = (Series _iota(stop - start)) map { |r|
+                    "(" + (cols map { |s| DataFrame _sqlValue(s _values at(start + r)) }) join(", ") + ")"
+                }
+                (cols size > 0) ifTrue { run value("INSERT INTO " + qt + " (" + colList + ") VALUES " + tuples join(", ")) }
+                start = stop
+            }
+            run value("COMMIT")
+            nil
+        } catch { |e|
+            try { db exec("ROLLBACK") } catch { |e2| nil }
+            e
+        }
+        (result != nil) ifTrue { raise("DataFrame toDb: " + result message) }
+        self
+    }
+
+    _sqlName(name) { "\"" + name toString replace("\"", "\"\"") + "\"" }
+
+    _sqlValue(v) {
+        (v == nil) ifTrue { return "NULL" }
+        t = v type
+        (t == "Boolean") ifTrue { return (v) ifTrue { "1" } ifFalse { "0" } }
+        (t == "Number") ifTrue {
+            s = v toString
+            ((s == "nan") || (s == "inf") || (s == "-inf")) ifTrue { return "NULL" }
+            return s
+        }
+        "'" + Db escape(v toString) + "'"
+    }
+
     // ---- conversion ----
 
     toRows() { (Series _iota(_nrows)) map { |i| self row(i) } }

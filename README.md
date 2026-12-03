@@ -112,10 +112,59 @@ order, each with its matches in the right frame's order (`"right"` follows the r
 other columns both frames have get the suffixes, `["_x", "_y"]` by default. A nil key matches
 nothing, as in SQL, and `3` matches `3.0`.
 
+## CSV
+
+```clay
+df = DataFrame readCsv("data.csv")
+df = DataFrame parseCsv(text, #{sep: ";", nil: ["", "-"], types: #{zip: "string"}})
+df writeCsv("out.csv")
+text = df toCsv(#{header: false})
+```
+
+Reading uses `stdlib/csv` (quoted fields, `""` inside quotes, `\n` or `\r\n`; blank lines are
+skipped). Each column's type is inferred: int when every value is an integer, float when every
+value is a number, bool when every value is `true` or `false` (any case), text otherwise. The
+options:
+
+| Option | Meaning |
+|--------|---------|
+| `header` | `false`: the first line is data (columns are then `c0`, `c1`, ... unless `names` is given) |
+| `names` | the column names (replacing the header line's) |
+| `sep` | the separator, one character (default `,`) |
+| `nil` | the texts that mean missing (default `""`, `NA`, `N/A`, `NaN`, `nan`, `null`, `NULL`) |
+| `types` | `#{col: "string"}`: a column's type instead of inferring it (`int`, `float`, `string`, `bool`) |
+| `infer` | `false`: keep every column as text |
+
+Writing puts `nil` as an empty field and keeps a whole float's `.0`, so the file reads back as the
+same frame.
+
+## SQLite
+
+```clay
+db = Db open("app.db")
+df toDb(db, "people")                              // a new table from the dtypes
+df toDb(db, "people", #{ifExists: "append"})       // or "replace"; the default "fail" raises
+adults = DataFrame query(db, "SELECT * FROM people WHERE age >= 18")
+```
+
+`toDb` writes in one transaction, rolled back if SQLite rejects a row. New tables get `INTEGER`,
+`REAL` or `TEXT` columns; booleans are stored as 1 and 0 and come back as integers.
+
+## Random order
+
+```clay
+df shuffle(#{seed: 42})            // every row, in random order
+df sample(100, #{seed: 1})         // 100 rows (#{replace: true} allows repeats)
+[train, test] = (df shuffle(#{seed: 42})) split(0.8)
+```
+
+Without a seed the order differs each run. `split` keeps the rows in order, so shuffle first for a
+random split. The generator, `DataFrameRandom new(seed)` (`next`, `float`, `below(n)`,
+`shuffled(array)`), can be used on its own.
+
 ## Coming next
 
-CSV and `Db` loading and saving, `shuffle` / `split` / `sample`, and hand-offs to the `plot` and
-`ann` bricks.
+Hand-offs to the `plot` and `ann` bricks.
 
 ## Develop
 

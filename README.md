@@ -12,7 +12,7 @@ df = DataFrame fromColumns(#{
     team: ["a", "b", "a", "b"]
 })
 
-df where(df col("age") gt(40)) println
+df where(df col("age") > 40) println
 //    name   age  team
 // 0  Alan    41  b
 // 1  Grace   85  a
@@ -39,16 +39,15 @@ s dtype                                // "int" ("float", "string", "bool", "obj
 |------|---------|
 | Access | `name`, `dtype`, `size`, `at(i)` (negative from the end), `first`, `last`, `toArray`, `each { \|v, i\| }`, `take(indices)`, `slice(a, b)`, `head(n)`, `tail(n)`, `rename(name)`, `==` (same values) |
 | Arithmetic | `+ - * %` with a Series, an Array or one value; `/` always gives floats (`intDiv` for integer division); `-s`, `abs`, `round(digits)` |
-| Comparison | `gt ge lt le eq ne` give a bool Series (nil gives false); `between(lo, hi)`, `isIn(array)` |
-| Masks | `(a gt(1)) & (b lt(5))`, `\|`, `!mask` |
+| Comparison | `>`, `>=`, `<`, `<=` (or `gt ge lt le`), `eq`, `ne` give a bool Series (nil gives false); `between(lo, hi)`, `isIn(array)` |
+| Masks | `(a > 1) & (b < 5)`, `\|`, `!mask` (parenthesize: `&` binds tighter than `<`) |
 | Missing | `isNil`, `notNil`, `fillNil(v)`, `dropNil`, `replace(old, new)` (`replace(0, nil)` marks zeros missing), `count`, `nilCount` |
 | Transform | `map { \|v\| }` (nil stays nil), `cast("int" / "float" / "string" / "bool")`, `cumsum`, `diff(n)`, `shift(n, fill)` |
 | Order | `sort(desc)`, `argsort(desc)` (stable, nil last), `unique`, `nunique`, `valueCounts` |
-| Summary | `sum`, `mean`, `median`, `quantile(q)`, `var(ddof)`, `std(ddof)`, `min`, `max` — nil is skipped, and booleans count as 1 and 0, so `(s gt(5)) sum` counts matches |
+| Summary | `sum`, `mean`, `median`, `quantile(q)`, `var(ddof)`, `std(ddof)`, `min`, `max` — nil is skipped, and booleans count as 1 and 0, so `(s > 5) sum` counts matches |
 
-Comparisons are methods rather than `>`, `<`, `==`: in the VM, an overloaded comparison operator's
-result is turned into `true`/`false`, so `s > 2` can't give a Series. (`==` on two Series compares
-them whole.)
+Equality is `eq` / `ne`, because `==` on two Series compares them whole, as conditions and tests
+need. The comparison operators need Clay 0.3.16 or later.
 
 ## DataFrame
 
@@ -162,9 +161,41 @@ Without a seed the order differs each run. `split` keeps the rows in order, so s
 random split. The generator, `DataFrameRandom new(seed)` (`next`, `float`, `below(n)`,
 `shuffled(array)`), can be used on its own.
 
-## Coming next
+## With the ann and plot bricks
 
-Hand-offs to the `plot` and `ann` bricks.
+Neither is a dependency: `toMatrix` and `toAnn` give plain Arrays, which `ann` takes anywhere it
+takes data, and `plot` draws with the `Plot` of a program that imports the plot brick.
+
+```clay norun
+import("dataframe")
+import("ann")
+import("plot")
+
+names = ["Pregnancies", "Glucose", "BloodPressure", "SkinThickness", "Insulin",
+         "BMI", "DiabetesPedigreeFunction", "Age", "Outcome"]
+df = DataFrame readCsv("pima-indians-diabetes.csv", #{header: false, names: names})
+df = df replace(0, nil, #{cols: ["Glucose", "BloodPressure", "SkinThickness", "Insulin", "BMI"]})
+[train, test] = (df shuffle(#{seed: 1})) split(0.8)
+means = train mean
+[x, y] = (train fillNil(means)) toAnn(#{label: "Outcome"})        // inputs, targets
+[xt, yt] = (test fillNil(means)) toAnn(#{label: "Outcome"})
+
+df plot("hist", #{y: "Glucose", bins: 30})
+Plot savefig("glucose.png")
+[fig, axs] = Plot subplots(1, 2)
+(df groupBy("Outcome") mean) plot("bar", #{x: "Outcome", y: "Glucose", ax: axs at(0)})
+df plot("scatter", #{x: "Glucose", y: "BMI", c: df col("Outcome") toArray, ax: axs at(1)})
+```
+
+| Method | Gives |
+|--------|-------|
+| `toMatrix(names)` | the rows as Arrays of numbers (booleans as 1 and 0); a nil or a non-number raises, naming the column |
+| `toAnn(#{label, features, oneHot})` | `[inputs, targets]`: every column but `label` as inputs (or `features`), targets as one-number rows or, with `oneHot: k`, rows of `k` |
+| `plot(kind, opts)` | a `"line"`, `"scatter"`, `"bar"`, `"hist"` or `"box"` chart: `x` and `y` name columns (`y` may be an Array), `bins` for hist, `ax` an Axes from `Plot subplots`; other options go to the plot call. Axis labels come from the column names, and several columns get a legend |
+
+Redoing a Pima diabetes classifier this way (load, mark zeros missing, split, impute and
+standardize with the training split's statistics, train) gives exactly the accuracies of the
+hand-written original, with about 30 lines of data handling in place of about 100.
 
 ## Develop
 

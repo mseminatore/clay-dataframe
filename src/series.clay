@@ -6,14 +6,14 @@
 //   s = Series new([3, 1, nil, 4], "x")
 //   s mean                 // 2.6666667 (nil is skipped)
 //   (s * 2) toArray        // [6, 2, nil, 8]
-//   s gt(2) toArray        // [true, false, false, true]
+//   (s > 2) toArray        // [true, false, false, true]
 //
 // dtype is one of "int", "float", "string", "bool", "object" (mixed or other
 // values) or "nil" (empty, or nothing but nil).
 //
-// Elementwise comparisons are methods (gt, ge, lt, le, eq, ne), not the
-// operators: the VM turns the result of an overloaded < > <= >= == != into
-// true/false, so `s > 2` could not give a Series.
+// Compare elementwise with < > <= >= (or gt ge lt le), and with eq / ne:
+// == compares two Series whole (same values), as a condition needs. The
+// operators need Clay 0.3.16, whose VM keeps an operator's result as it is.
 
 Series = Object clone {
     _values = nil
@@ -114,7 +114,7 @@ Series = Object clone {
             return (a < b) ifTrue { -1 } ifFalse { 1 }
         }
         ((a type == "String") && (b type == "String")) ifTrue {
-            return (([a, b] sort at(0)) == a) ifTrue { -1 } ifFalse { 1 }
+            return (a < b) ifTrue { -1 } ifFalse { 1 }
         }
         ((a type == "Boolean") && (b type == "Boolean")) ifTrue {
             return (a == false) ifTrue { -1 } ifFalse { 1 }
@@ -280,6 +280,10 @@ Series = Object clone {
     ge(other) { self _cmp(other, { |a, b| Series compare(a, b) >= 0 }) }
     lt(other) { self _cmp(other, { |a, b| Series compare(a, b) < 0 }) }
     le(other) { self _cmp(other, { |a, b| Series compare(a, b) <= 0 }) }
+    <(other) { self lt(other) }
+    >(other) { self gt(other) }
+    <=(other) { self le(other) }
+    >=(other) { self ge(other) }
     eq(other) { self _cmp(other, { |a, b| a == b }) }
     ne(other) { self _cmp(other, { |a, b| a != b }, true) }
 

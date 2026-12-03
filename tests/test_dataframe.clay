@@ -6,6 +6,20 @@
 import("dataframe")
 import("stdlib/test")
 
+// a stand-in for the plot brick's Plot: records the calls DataFrame plot makes
+Plot = Object clone {
+    calls = nil
+    reset() { self calls = []; self }
+    plot(xs, ys, opts) { calls append(["plot", xs, ys, opts]); self }
+    scatter(xs, ys, opts) { calls append(["scatter", xs, ys, opts]); self }
+    bar(xs, hs, opts) { calls append(["bar", xs, hs, opts]); self }
+    hist(vals, bins, opts) { calls append(["hist", vals, bins, opts]); self }
+    boxplot(data, opts) { calls append(["boxplot", data, opts]); self }
+    xlabel(s) { calls append(["xlabel", s]); self }
+    ylabel(s) { calls append(["ylabel", s]); self }
+    legend() { calls append(["legend"]); self }
+}
+
 // floats are 32-bit, so compare computed ones to a tolerance
 near = { |a, b| (a != nil) && (b != nil) && ((a - b) abs < 0.0001) }
 assertNear = { |a, b|
@@ -136,6 +150,20 @@ Test describe("Series") {
             Test assertEqual(s eq(1) toArray, [false, true, false, false])
             Test assertEqual(s ne(1) toArray, [true, false, true, true])
             Test assertEqual(s gt(4) dtype, "bool")
+        }
+        Test it("compares with the operators too") {
+            Test assertEqual((s > 4) toArray, [true, false, false, true])
+            Test assertEqual((s >= 5) toArray, [true, false, false, true])
+            Test assertEqual((s < 5) toArray, [false, true, false, false])
+            Test assertEqual((s <= 5) toArray, [true, true, false, false])
+            Test assertEqual((s > Series new([1, 1, 1, 10])) toArray, [true, false, false, false])
+            Test assertEqual(((s > 2) & (s < 9)) toArray, [true, false, false, false])
+            Test assertEqual((Series new(["b", "a"]) < "b") toArray, [false, true])
+        }
+        Test it("keeps == as whole-Series equality") {
+            Test assertTrue(s == Series new([5, 1, nil, 9]))
+            Test assertFalse(s == 5)
+            Test assertEqual((s eq(5)) toArray, [true, false, false, false])
         }
         Test it("compares strings") {
             t = Series new(["pear", "apple", "fig"])
@@ -372,14 +400,14 @@ Test describe("DataFrame") {
             Test assertEqual(people slice(1, 3) rows, 2)
         }
         Test it("keeps rows where a mask is true") {
-            df = people where(people col("age") gt(40))
+            df = people where(people col("age") > 40)
             Test assertEqual(df col("name") toArray, ["Alan", "Grace", "Barbara"])
             df = people where((people col("team") eq("a")) & (people col("age") lt(50)))
             Test assertEqual(df col("name") toArray, ["Ada", "Barbara"])
         }
         Test it("explains a mask that is not a Series") {
             err = Test assertRaises({ people where(true) })
-            Test assertTrue(err message contains("gt/lt/eq"))
+            Test assertTrue(err message contains("eq / ne"))
             Test assertRaises({ people where([true]) })
         }
         Test it("filters with a row block") {
@@ -759,6 +787,79 @@ Test describe("random order") {
         Test assertEqual([a rows, b rows], [614, 154])
         Test assertEqual(b col("n") first, 615)
         Test assertRaises({ df split(1.5) })
+    }
+}
+
+Test describe("ann and plot") {
+    Test it("gives numeric rows, booleans as 1 and 0") {
+        df = DataFrame fromColumns(#{a: [1, 2], b: [0.5, 1.5], c: [true, false]})
+        Test assertEqual(df toMatrix, [[1, 0.5, 1], [2, 1.5, 0]])
+        Test assertEqual(df toMatrix(["c", "a"]), [[1, 1], [0, 2]])
+    }
+    Test it("refuses nil and text, naming the column") {
+        err = Test assertRaises({ people toMatrix(["age"]) })
+        Test assertTrue(err message contains("'age' has nil at row 3"))
+        err = Test assertRaises({ people toMatrix(["name"]) })
+        Test assertTrue(err message contains("not numeric"))
+    }
+    Test it("splits inputs and targets for ann") {
+        df = DataFrame fromColumns(#{x1: [1, 2, 3], x2: [4, 5, 6], y: [0, 1, 2]})
+        [x, y] = df toAnn(#{label: "y"})
+        Test assertEqual(x, [[1, 4], [2, 5], [3, 6]])
+        Test assertEqual(y, [[0], [1], [2]])
+        [x, y] = df toAnn(#{label: "y", features: ["x2"], oneHot: 3})
+        Test assertEqual(x, [[4], [5], [6]])
+        Test assertEqual(y, [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+        Test assertRaises({ df toAnn(#{label: "y", oneHot: 2}) })
+        Test assertRaises({ df toAnn(#{}) })
+        Test assertRaises({ df toAnn(#{label: "z"}) })
+    }
+    Test it("takes the sample or population std") {
+        df = DataFrame fromColumns(#{v: [4, 1, 3, 2]})
+        assertNear(df std get("v"), 1.2909944)
+        assertNear(df std(0) get("v"), 1.118034)
+        assertNear(df var(0) get("v"), 1.25)
+    }
+    Test it("draws lines, one per column, with a legend") {
+        Plot reset
+        df = DataFrame fromColumns(#{t: [1, 2], a: [3, nil], b: [5, 6]})
+        df plot("line", #{x: "t", color: "red"})
+        Test assertEqual((Plot calls) map { |c| c at(0) }, ["plot", "plot", "xlabel", "legend"])
+        first = Plot calls at(0)
+        Test assertEqual(first at(1), [1, 2])
+        Test assertEqual(first at(2), [3, nil])
+        Test assertEqual((first at(3)) get("label"), "a")
+        Test assertEqual((first at(3)) get("color"), "red")
+    }
+    Test it("draws scatter, bar, hist and box charts") {
+        Plot reset
+        people plot("scatter", #{x: "age", y: "age", alpha: 0.5})
+        Test assertEqual((Plot calls at(0)) at(0), "scatter")
+        Test assertEqual(((Plot calls at(0)) at(3)) get("alpha"), 0.5)
+        Test assertEqual((Plot calls) map { |c| c at(0) }, ["scatter", "xlabel", "ylabel"])
+        Plot reset
+        people plot("bar", #{x: "name", y: "age"})
+        Test assertEqual((Plot calls at(0)) at(1), ["Ada", "Alan", "Grace", "Linus", "Barbara"])
+        Plot reset
+        people plot("hist", #{y: "age", bins: 3})
+        Test assertEqual((Plot calls at(0)) at(1), [36, 41, 85, 41])
+        Test assertEqual((Plot calls at(0)) at(2), 3)
+        Plot reset
+        people plot("box")
+        Test assertEqual(((Plot calls at(0)) at(1)) keys, ["age"])
+    }
+    Test it("draws on a given Axes") {
+        Plot reset
+        ax = Plot clone reset
+        people plot("hist", #{y: "age", ax: ax})
+        Test assertEqual(Plot calls size, 0)
+        Test assertEqual(ax calls size, 1)
+    }
+    Test it("explains bad charts") {
+        Test assertRaises({ people plot("pie") })
+        Test assertRaises({ people plot("scatter", #{y: "age"}) })
+        Test assertRaises({ people plot("bar", #{x: "name", y: ["age", "age"]}) })
+        Test assertRaises({ DataFrame fromColumns(#{s: ["a"]}) plot("line") })
     }
 }
 

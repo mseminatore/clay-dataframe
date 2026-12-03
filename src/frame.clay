@@ -2,7 +2,7 @@
 //
 //   df = DataFrame fromColumns(#{name: ["Ada", "Alan", "Grace"], age: [36, 41, 85]})
 //   df shape                          // [3, 2]
-//   df where(df col("age") gt(40))    // the rows for Alan and Grace
+//   df where(df col("age") > 40)      // the rows for Alan and Grace
 //   df sort("age", #{desc: true}) head(1) row(0)   // {name: Grace, age: 85}
 //
 // Rows are numbered 0..rows-1 (there is no row index), a row read out is a
@@ -262,7 +262,7 @@ DataFrame = Object clone {
         ((mask != nil) && (mask type == "Array")) ifTrue { vals = mask }
         (vals == nil) ifTrue {
             raise("DataFrame where: expected a bool Series or Array, got " + ((mask == nil) ifTrue { "nil" } ifFalse { mask type }) +
-                  " (compare columns with gt/lt/eq..., not > < ==)")
+                  " (compare a column: df col(\"age\") > 40, or eq / ne for equality)")
         }
         (vals size != _nrows) ifTrue { raise("DataFrame where: mask has ${vals size} values for ${_nrows} rows") }
         keep = []
@@ -468,8 +468,9 @@ DataFrame = Object clone {
     sum() { self _reduce { |s| s sum } }
     mean() { self _reduce { |s| s mean } }
     median() { self _reduce { |s| s median } }
-    std() { self _reduce { |s| s std } }
-    var() { self _reduce { |s| s var } }
+    // ddof 1: the sample's (n - 1); 0: the population's
+    std(ddof = 1) { self _reduce { |s| s std(ddof) } }
+    var(ddof = 1) { self _reduce { |s| s var(ddof) } }
     min() { self _reduce { |s| s min } }
     max() { self _reduce { |s| s max } }
 
@@ -496,8 +497,9 @@ DataFrame = Object clone {
     info() {
         lines = ["${_nrows} rows, ${_cols size} columns"]
         w = (_cols keys) reduce(0) { |acc, k| Math max(acc, k length) }
+        nw = (_nrows toString) length
         _cols each { |k, s|
-            lines append("  " + k padRight(w) + "  " + s dtype padRight(6) + "  ${s nilCount} nil")
+            lines append("  " + k padRight(w) + "  " + s dtype padRight(6) + "  " + (s nilCount toString) padLeft(nw) + " nil")
         }
         lines join("\n")
     }
@@ -727,6 +729,113 @@ DataFrame = Object clone {
             return s
         }
         "'" + Db escape(v toString) + "'"
+    }
+
+    // ---- other bricks: ann and plot ----
+
+    // The rows as Arrays of numbers (booleans as 1 and 0), for ann's train,
+    // fit and AnnData fromArray. names: the columns (default all). A nil or a
+    // non-number raises, naming the column: dropNil or fillNil first.
+    toMatrix(names = nil) {
+        cols = ((names == nil) ifTrue { _cols keys } ifFalse { self _names(names) }) map { |k| _cols get(k) }
+        cols each { |s|
+            s _values size times { |i|
+                v = s _values at(i)
+                (v == nil) ifTrue { raise("DataFrame toMatrix: column '" + s name + "' has nil at row ${i} (dropNil or fillNil first)") }
+                ((v type != "Number") && (v type != "Boolean")) ifTrue {
+                    raise("DataFrame toMatrix: column '" + s name + "' is not numeric ('" + v toString + "' at row ${i})")
+                }
+            }
+        }
+        (Series _iota(_nrows)) map { |i|
+            cols map { |s|
+                v = s _values at(i)
+                (v type == "Boolean") ifTrue { (v) ifTrue { 1 } ifFalse { 0 } } ifFalse { v }
+            }
+        }
+    }
+
+    // [inputs, targets] for ann: #{label: "Outcome"} uses every other column
+    // as an input (or features: [...]); targets are one-number rows, or with
+    // oneHot: k, rows of k numbers with a 1 at the label (labels 0..k-1).
+    toAnn(opts) {
+        ((opts == nil) || (opts has("label") not)) ifTrue { raise("DataFrame toAnn: give #{label: column}") }
+        label = opts get("label")
+        self col(label)
+        feats = (opts has("features")) ifTrue { self _names(opts get("features")) } ifFalse {
+            (_cols keys) filter { |k| k != label }
+        }
+        x = self toMatrix(feats)
+        k = opts get("oneHot")
+        y = (self toMatrix([label])) map { |r|
+            (k == nil) ifTrue { r } ifFalse {
+                v = r at(0)
+                ((v type != "Number") || (v toInt != v) || (v < 0) || (v >= k)) ifTrue {
+                    raise("DataFrame toAnn: label " + v toString + " is not a class 0.." + (k - 1) toString)
+                }
+                (Series _iota(k)) map { |j| (j == v toInt) ifTrue { 1 } ifFalse { 0 } }
+            }
+        }
+        [x, y]
+    }
+
+    // A chart with the plot brick (import("plot") first). kind: "line",
+    // "scatter", "bar", "hist" or "box". opts:
+    //   x: the column along the x axis (line: default the row numbers;
+    //      scatter and bar: required)
+    //   y: a column or an Array of them (default every numeric column but x)
+    //   bins: for hist;  ax: an Axes from Plot subplots to draw on
+    // Any other option goes to the plot call (color, alpha, marker, ...).
+    // Axis labels come from the column names; several columns get a legend.
+    plot(kind, opts = nil) {
+        o = opts ?? #{}
+        ax = o get("ax") ?? self _plotModule
+        xname = o get("x")
+        (xname != nil) ifTrue { self col(xname) }
+        ys = (o has("y")) ifTrue { self _names(o get("y")) } ifFalse {
+            (self _numericCols) filter { |k| k != xname }
+        }
+        (ys size == 0) ifTrue { raise("DataFrame plot: no numeric columns to plot (give y)") }
+        rest = Dict clone
+        o each { |k, v| (["x", "y", "ax", "bins"] contains(k)) ifFalse { rest set(k, v) } }
+        withLabel = { |name|
+            d = Dict clone
+            d merge(rest)
+            (d has("label")) ifFalse { d set("label", name) }
+            d
+        }
+        values = { |name| (_cols get(name)) toArray }
+        (kind == "line") ifTrue {
+            xs = (xname == nil) ifTrue { Series _iota(_nrows) } ifFalse { values(xname) }
+            ys each { |y| ax plot(xs, values(y), withLabel(y)) }
+        }
+        ((kind == "scatter") || (kind == "bar")) ifTrue {
+            (xname == nil) ifTrue { raise("DataFrame plot: " + kind + " needs x") }
+            (ys size != 1) ifTrue { raise("DataFrame plot: " + kind + " takes one y column") }
+            (kind == "scatter") ifTrue { ax scatter(values(xname), values(ys at(0)), rest) }
+            (kind == "bar") ifTrue { ax bar(values(xname) map { |v| v toString }, values(ys at(0)), rest) }
+        }
+        (kind == "hist") ifTrue {
+            ys each { |y| ax hist((_cols get(y)) dropNil toArray, o get("bins") ?? 10, withLabel(y)) }
+        }
+        (kind == "box") ifTrue {
+            d = Dict clone
+            ys each { |y| d set(y, (_cols get(y)) dropNil toArray) }
+            ax boxplot(d, rest)
+        }
+        (["line", "scatter", "bar", "hist", "box"] contains(kind)) ifFalse {
+            raise("DataFrame plot: kind must be line, scatter, bar, hist or box, not " + kind toString)
+        }
+        (xname != nil) ifTrue { ax xlabel(xname) }
+        ((ys size == 1) && (kind != "hist") && (kind != "box")) ifTrue { ax ylabel(ys at(0)) }
+        ((ys size > 1) && (kind != "box")) ifTrue { ax legend }
+        ax
+    }
+
+    // the plot brick's Plot, looked up only when plotting, so this brick
+    // does not need it otherwise
+    _plotModule() {
+        try { Plot } catch { |e| raise("DataFrame plot: import(\"plot\") first") }
     }
 
     // ---- conversion ----

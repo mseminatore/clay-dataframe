@@ -1,0 +1,500 @@
+// Tests for the dataframe brick. Run them from the brick's directory:
+//   clay tests/test_dataframe.clay
+// (a brick can be imported by its own name from inside its own directory)
+// They use stdlib/test, which comes with Clay: `Test run` prints a summary
+// and exits with status 1 if any test failed.
+import("dataframe")
+import("stdlib/test")
+
+// floats are 32-bit, so compare computed ones to a tolerance
+near = { |a, b| (a != nil) && (b != nil) && ((a - b) abs < 0.0001) }
+assertNear = { |a, b|
+    (near(a, b)) ifFalse { raise("expected about " + b toString + " but got " + a toString) }
+}
+
+people = DataFrame fromColumns(#{
+    name: ["Ada", "Alan", "Grace", "Linus", "Barbara"],
+    age: [36, 41, 85, nil, 41],
+    team: ["a", "b", "a", "b", "a"]
+})
+
+Test describe("Series") {
+    Test describe("building") {
+        Test it("copies an Array and keeps a name") {
+            src = [1, 2, 3]
+            s = Series new(src, "n")
+            src append(4)
+            Test assertEqual(s toArray, [1, 2, 3])
+            Test assertEqual(s name, "n")
+            Test assertEqual(s size, 3)
+        }
+        Test it("takes a Range or another Series") {
+            Test assertEqual(Series new(1..3) toArray, [1, 2, 3])
+            s = Series new(Series new([1, 2], "a"))
+            Test assertEqual(s name, "a")
+        }
+        Test it("rejects other values") {
+            Test assertRaises({ Series new("abc") })
+        }
+        Test it("infers the dtype") {
+            Test assertEqual(Series new([1, 2, nil]) dtype, "int")
+            Test assertEqual(Series new([1, 2.5]) dtype, "float")
+            Test assertEqual(Series new([3.0]) dtype, "float")
+            Test assertEqual(Series new(["a", nil]) dtype, "string")
+            Test assertEqual(Series new([true, false]) dtype, "bool")
+            Test assertEqual(Series new([1, "a"]) dtype, "object")
+            Test assertEqual(Series new([nil, nil]) dtype, "nil")
+            Test assertEqual(Series new([]) dtype, "nil")
+        }
+        Test it("tells floats from integers") {
+            Test assertTrue(Series isFloat(3.0))
+            Test assertTrue(Series isFloat(-2.5))
+            Test assertTrue(Series isFloat(1.0e20))
+            Test assertFalse(Series isFloat(3))
+            Test assertFalse(Series isFloat(-7))
+            Test assertFalse(Series isFloat(1000000000000000000))
+        }
+    }
+
+    Test describe("access") {
+        s = Series new([10, 20, 30, 40], "v")
+        Test it("reads by index, negative from the end") {
+            Test assertEqual(s at(0), 10)
+            Test assertEqual(s at(-1), 40)
+            Test assertEqual(s at(9), nil)
+            Test assertEqual(s first, 10)
+            Test assertEqual(s last, 40)
+        }
+        Test it("slices, heads and tails") {
+            Test assertEqual(s slice(1, 3) toArray, [20, 30])
+            Test assertEqual(s slice(2) toArray, [30, 40])
+            Test assertEqual(s head(2) toArray, [10, 20])
+            Test assertEqual(s tail(3) toArray, [20, 30, 40])
+            Test assertEqual(s head(10) size, 4)
+        }
+        Test it("takes indices") {
+            Test assertEqual(s take([3, 0, 0]) toArray, [40, 10, 10])
+            Test assertRaises({ s take([4]) })
+        }
+        Test it("compares whole Series with ==") {
+            Test assertTrue(s == Series new([10, 20, 30, 40]))
+            Test assertFalse(s == Series new([10, 20, 30]))
+            Test assertFalse(s == [10, 20, 30, 40])
+            Test assertTrue(s != nil)
+        }
+        Test it("renames without changing the original") {
+            r = s rename("w")
+            Test assertEqual(r name, "w")
+            Test assertEqual(s name, "v")
+        }
+        Test it("iterates with each") {
+            seen = []
+            s each { |v, i| seen append(v + i) }
+            Test assertEqual(seen, [10, 21, 32, 43])
+        }
+    }
+
+    Test describe("arithmetic") {
+        a = Series new([1, 2, nil, 4], "a")
+        b = Series new([10, 20, 30, 40], "b")
+        Test it("works with a scalar, a Series or an Array") {
+            Test assertEqual((a + 1) toArray, [2, 3, nil, 5])
+            Test assertEqual((a * b) toArray, [10, 40, nil, 160])
+            Test assertEqual((b - [1, 2, 3, 4]) toArray, [9, 18, 27, 36])
+            Test assertEqual((b % 3) toArray, [1, 2, 0, 1])
+        }
+        Test it("keeps the left side's name") {
+            Test assertEqual((a + b) name, "a")
+        }
+        Test it("divides like pandas: always a float") {
+            Test assertEqual((b / 4) toArray, [2.5, 5.0, 7.5, 10.0])
+            Test assertEqual((b / 4) dtype, "float")
+            Test assertEqual((b intDiv(4)) toArray, [2, 5, 7, 10])
+        }
+        Test it("raises on a length mismatch") {
+            Test assertRaises({ a + Series new([1, 2]) })
+        }
+        Test it("negates, takes abs and rounds") {
+            Test assertEqual((-a) toArray, [-1, -2, nil, -4])
+            Test assertEqual(Series new([-1.5, 2]) abs toArray, [1.5, 2])
+            Test assertEqual(Series new([1.4, 2.6]) round toArray, [1, 3])
+            r = Series new([3.14159]) round(2)
+            assertNear(r at(0), 3.14)
+        }
+        Test it("concatenates strings with +") {
+            Test assertEqual((Series new(["a", "b"]) + "!") toArray, ["a!", "b!"])
+        }
+    }
+
+    Test describe("comparisons and masks") {
+        s = Series new([5, 1, nil, 9])
+        Test it("compares elementwise; nil gives false") {
+            Test assertEqual(s gt(4) toArray, [true, false, false, true])
+            Test assertEqual(s ge(5) toArray, [true, false, false, true])
+            Test assertEqual(s lt(5) toArray, [false, true, false, false])
+            Test assertEqual(s le(5) toArray, [true, true, false, false])
+            Test assertEqual(s eq(1) toArray, [false, true, false, false])
+            Test assertEqual(s ne(1) toArray, [true, false, true, true])
+            Test assertEqual(s gt(4) dtype, "bool")
+        }
+        Test it("compares strings") {
+            t = Series new(["pear", "apple", "fig"])
+            Test assertEqual(t lt("banana") toArray, [false, true, false])
+            Test assertEqual(t eq("fig") toArray, [false, false, true])
+        }
+        Test it("combines masks with & | and !") {
+            m = (s gt(2)) & (s lt(9))
+            Test assertEqual(m toArray, [true, false, false, false])
+            Test assertEqual(((s eq(1)) | (s eq(9))) toArray, [false, true, false, true])
+            Test assertEqual((!(s gt(4))) toArray, [false, true, true, false])
+        }
+        Test it("checks ranges and membership") {
+            Test assertEqual(s between(1, 5) toArray, [true, true, false, false])
+            Test assertEqual(s isIn([9, 5]) toArray, [true, false, false, true])
+        }
+    }
+
+    Test describe("missing values") {
+        s = Series new([1, nil, 3, nil])
+        Test it("finds them") {
+            Test assertEqual(s isNil toArray, [false, true, false, true])
+            Test assertEqual(s notNil toArray, [true, false, true, false])
+            Test assertEqual(s nilCount, 2)
+            Test assertEqual(s count, 2)
+        }
+        Test it("fills and drops them") {
+            Test assertEqual(s fillNil(0) toArray, [1, 0, 3, 0])
+            Test assertEqual(s dropNil toArray, [1, 3])
+        }
+        Test it("replaces values, including with nil") {
+            z = Series new([0, 5, 0])
+            Test assertEqual(z replace(0, nil) toArray, [nil, 5, nil])
+            Test assertEqual(s replace(nil, 9) toArray, [1, 9, 3, 9])
+        }
+        Test it("maps without calling the block for nil") {
+            Test assertEqual((s map { |v| v * 10 }) toArray, [10, nil, 30, nil])
+        }
+    }
+
+    Test describe("casting") {
+        Test it("converts between types") {
+            Test assertEqual(Series new(["1", " 2 ", nil]) cast("int") toArray, [1, 2, nil])
+            Test assertEqual(Series new([1, 2]) cast("float") dtype, "float")
+            Test assertEqual(Series new([1, 2.5]) cast("string") toArray, ["1", "2.5"])
+            Test assertEqual(Series new(["yes", "0", "true"]) cast("bool") toArray, [true, false, true])
+            Test assertEqual(Series new([true, false]) cast("int") toArray, [1, 0])
+        }
+        Test it("raises on a value it cannot convert") {
+            Test assertRaises({ Series new(["x"]) cast("int") })
+            Test assertRaises({ Series new([1]) cast("date") })
+        }
+    }
+
+    Test describe("reductions") {
+        s = Series new([4, nil, 1, 3, 2])
+        Test it("sums and averages, skipping nil") {
+            Test assertEqual(s sum, 10)
+            assertNear(s mean, 2.5)
+            Test assertEqual(Series new([]) sum, 0)
+            Test assertEqual(Series new([nil]) mean, nil)
+        }
+        Test it("counts booleans as 1 and 0") {
+            Test assertEqual((s gt(1)) sum, 3)
+        }
+        Test it("finds the spread") {
+            assertNear(s var, 1.6666666)
+            assertNear(s std, 1.2909944)
+            assertNear(s var(0), 1.25)
+            Test assertEqual(Series new([1]) var, nil)
+        }
+        Test it("finds min and max, also of strings") {
+            Test assertEqual(s min, 1)
+            Test assertEqual(s max, 4)
+            t = Series new(["pear", nil, "apple", "fig"])
+            Test assertEqual(t min, "apple")
+            Test assertEqual(t max, "pear")
+            Test assertEqual(Series new([]) min, nil)
+        }
+        Test it("interpolates quantiles like pandas") {
+            assertNear(s median, 2.5)
+            assertNear(s quantile(0.25), 1.75)
+            Test assertEqual(s quantile(0), 1)
+            Test assertEqual(s quantile(1), 4)
+            Test assertEqual(Series new([1, 2, 3]) median, 2)
+            Test assertRaises({ s quantile(2) })
+        }
+        Test it("raises for non-numbers") {
+            Test assertRaises({ Series new(["a"]) sum })
+        }
+    }
+
+    Test describe("order and counting") {
+        s = Series new([3, nil, 1, 2, 1])
+        Test it("sorts stably with nil last") {
+            Test assertEqual(s sort toArray, [1, 1, 2, 3, nil])
+            Test assertEqual(s sort(true) toArray, [3, 2, 1, 1, nil])
+            Test assertEqual(s argsort, [2, 4, 3, 0, 1])
+            Test assertEqual(Series new(["b", "c", "a"]) sort toArray, ["a", "b", "c"])
+            Test assertEqual(Series new([true, false, true]) sort toArray, [false, true, true])
+            Test assertEqual(Series new([2.5, 1, 2]) sort toArray, [1, 2, 2.5])
+        }
+        Test it("lists unique values in order of appearance") {
+            Test assertEqual(s unique toArray, [3, 1, 2])
+            Test assertEqual(s nunique, 3)
+        }
+        Test it("counts values, most frequent first") {
+            vc = Series new(["x", "y", "y", nil, "z", "y", "x"], "letter") valueCounts
+            Test assertEqual(vc names, ["letter", "count"])
+            Test assertEqual(vc col("letter") toArray, ["y", "x", "z"])
+            Test assertEqual(vc col("count") toArray, [3, 2, 1])
+            Test assertEqual(Series new([1, 1]) valueCounts names, ["value", "count"])
+        }
+    }
+
+    Test describe("running values") {
+        s = Series new([1, 2, nil, 4])
+        Test it("accumulates") {
+            Test assertEqual(s cumsum toArray, [1, 3, nil, 7])
+        }
+        Test it("differences and shifts") {
+            Test assertEqual(Series new([1, 4, 9, 16]) diff toArray, [nil, 3, 5, 7])
+            Test assertEqual(s shift toArray, [nil, 1, 2, nil])
+            Test assertEqual(s shift(-1, 0) toArray, [2, nil, 4, 0])
+        }
+    }
+
+    Test describe("printing") {
+        Test it("shows index, values and a summary") {
+            Test assertEqual(Series new([1.0, nil], "x") toString, "0  1.0\n1  nil\nname: x, size: 2, dtype: float")
+        }
+        Test it("cuts long Series in the middle") {
+            text = Series new(1..30) toString
+            Test assertTrue(text contains("..."))
+            Test assertTrue(text contains("29  30"))
+            Test assertFalse(text contains(" 15\n"))
+        }
+    }
+}
+
+Test describe("DataFrame") {
+    Test describe("building") {
+        Test it("builds from columns") {
+            Test assertEqual(people shape, [5, 3])
+            Test assertEqual(people names, ["name", "age", "team"])
+            Test assertEqual(people types get("age"), "int")
+        }
+        Test it("rejects columns of different lengths") {
+            Test assertRaises({ DataFrame fromColumns(#{a: [1, 2], b: [1]}) })
+        }
+        Test it("builds from Dict rows, filling missing keys with nil") {
+            df = DataFrame fromRows([#{a: 1, b: "x"}, #{a: 2, c: true}])
+            Test assertEqual(df names, ["a", "b", "c"])
+            Test assertEqual(df col("b") toArray, ["x", nil])
+            Test assertEqual(df col("c") toArray, [nil, true])
+            only = DataFrame fromRows([#{a: 1, b: 2}], ["b"])
+            Test assertEqual(only names, ["b"])
+        }
+        Test it("builds from Array rows") {
+            df = DataFrame fromArrays([[1, "x"], [2, "y"]], ["n", "s"])
+            Test assertEqual(df col("s") toArray, ["x", "y"])
+            Test assertRaises({ DataFrame fromArrays([[1]], ["a", "b"]) })
+        }
+        Test it("builds from named Series") {
+            df = DataFrame fromSeries([Series new([1, 2], "a"), Series new([3, 4], "b")])
+            Test assertEqual(df shape, [2, 2])
+            Test assertRaises({ DataFrame fromSeries([Series new([1])]) })
+        }
+        Test it("starts empty") {
+            Test assertEqual(DataFrame new shape, [0, 0])
+            Test assertTrue(DataFrame new isEmpty)
+        }
+    }
+
+    Test describe("columns") {
+        Test it("gets a column, and lists the columns when one is missing") {
+            Test assertEqual(people col("age") at(1), 41)
+            err = Test assertRaises({ people col("height") })
+            Test assertTrue(err message contains("name, age, team"))
+        }
+        Test it("selects and drops") {
+            Test assertEqual(people select(["team", "name"]) names, ["team", "name"])
+            Test assertEqual(people select("age") names, ["age"])
+            Test assertEqual(people drop("age") names, ["name", "team"])
+            Test assertRaises({ people select(["nope"]) })
+        }
+        Test it("renames") {
+            df = people rename(#{age: "years"})
+            Test assertEqual(df names, ["name", "years", "team"])
+            Test assertEqual(df col("years") name, "years")
+            Test assertRaises({ people rename(#{nope: "x"}) })
+            Test assertRaises({ people rename(#{age: "name"}) })
+        }
+        Test it("adds a column from an Array, a Series, a block or one value") {
+            df = people withColumn("id", [1, 2, 3, 4, 5])
+            Test assertEqual(df names, ["name", "age", "team", "id"])
+            df = df withColumn("age2", people col("age") * 2)
+            Test assertEqual(df col("age2") at(0), 72)
+            df = df withColumn("label", { |r| r get("name") + "/" + r get("team") })
+            Test assertEqual(df col("label") at(0), "Ada/a")
+            df = df withColumn("one", 1)
+            Test assertEqual(df col("one") toArray, [1, 1, 1, 1, 1])
+            Test assertRaises({ people withColumn("bad", [1, 2]) })
+        }
+        Test it("replaces a column in place") {
+            df = people withColumn("age", people col("age") fillNil(0))
+            Test assertEqual(df names, ["name", "age", "team"])
+            Test assertEqual(df col("age") at(3), 0)
+            Test assertEqual(people col("age") at(3), nil)
+        }
+        Test it("casts columns") {
+            df = people cast(#{age: "float"})
+            Test assertEqual(df col("age") dtype, "float")
+        }
+    }
+
+    Test describe("rows") {
+        Test it("reads a row as a Dict") {
+            r = people row(2)
+            Test assertEqual(r get("name"), "Grace")
+            Test assertEqual(r get("age"), 85)
+            Test assertEqual(people row(-1) get("name"), "Barbara")
+            Test assertRaises({ people row(5) })
+        }
+        Test it("iterates rows") {
+            seen = []
+            people each { |r, i| seen append(i toString + r get("name")) }
+            Test assertEqual(seen at(1), "1Alan")
+            Test assertEqual(seen size, 5)
+        }
+        Test it("slices, heads and tails") {
+            Test assertEqual(people head(2) col("name") toArray, ["Ada", "Alan"])
+            Test assertEqual(people tail(1) col("name") toArray, ["Barbara"])
+            Test assertEqual(people slice(1, 3) rows, 2)
+        }
+        Test it("keeps rows where a mask is true") {
+            df = people where(people col("age") gt(40))
+            Test assertEqual(df col("name") toArray, ["Alan", "Grace", "Barbara"])
+            df = people where((people col("team") eq("a")) & (people col("age") lt(50)))
+            Test assertEqual(df col("name") toArray, ["Ada", "Barbara"])
+        }
+        Test it("explains a mask that is not a Series") {
+            err = Test assertRaises({ people where(true) })
+            Test assertTrue(err message contains("gt/lt/eq"))
+            Test assertRaises({ people where([true]) })
+        }
+        Test it("filters with a row block") {
+            df = people filter { |r| r get("team") == "b" }
+            Test assertEqual(df col("name") toArray, ["Alan", "Linus"])
+        }
+    }
+
+    Test describe("missing values") {
+        Test it("replaces in chosen columns") {
+            df = DataFrame fromColumns(#{a: [0, 1], b: [0, 2]})
+            r = df replace(0, nil, #{cols: ["a"]})
+            Test assertEqual(r col("a") toArray, [nil, 1])
+            Test assertEqual(r col("b") toArray, [0, 2])
+            Test assertEqual(df replace(0, nil) col("b") toArray, [nil, 2])
+        }
+        Test it("fills with one value or per column") {
+            df = DataFrame fromColumns(#{a: [nil, 1], b: [nil, "x"]})
+            Test assertEqual(df fillNil(#{a: 0}) col("a") toArray, [0, 1])
+            Test assertEqual(df fillNil(#{a: 0}) col("b") toArray, [nil, "x"])
+            Test assertEqual(df fillNil(7) col("b") toArray, [7, "x"])
+        }
+        Test it("drops rows with nil") {
+            Test assertEqual(people dropNil rows, 4)
+            df = DataFrame fromColumns(#{a: [nil, 1, 2], b: [1, nil, 2]})
+            Test assertEqual(df dropNil(#{cols: ["a"]}) col("b") toArray, [nil, 2])
+        }
+    }
+
+    Test describe("sorting") {
+        Test it("sorts by one column, nil last") {
+            df = people sort("age")
+            Test assertEqual(df col("name") toArray, ["Ada", "Alan", "Barbara", "Grace", "Linus"])
+            df = people sort("age", #{desc: true})
+            Test assertEqual(df col("name") toArray, ["Grace", "Alan", "Barbara", "Ada", "Linus"])
+        }
+        Test it("sorts by several columns, each its own direction") {
+            df = people sort(["team", "age"], #{desc: [false, true]})
+            Test assertEqual(df col("name") toArray, ["Grace", "Barbara", "Ada", "Alan", "Linus"])
+            df = people sort(["age", "name"])
+            Test assertEqual(df col("name") toArray, ["Ada", "Alan", "Barbara", "Grace", "Linus"])
+        }
+        Test it("leaves the original alone") {
+            people sort("name")
+            Test assertEqual(people col("name") at(0), "Ada")
+        }
+    }
+
+    Test describe("combining") {
+        Test it("concatenates rows, matching columns by name") {
+            a = DataFrame fromColumns(#{x: [1], y: ["a"]})
+            b = DataFrame fromColumns(#{y: ["b"], z: [true]})
+            c = a concat(b)
+            Test assertEqual(c names, ["x", "y", "z"])
+            Test assertEqual(c col("x") toArray, [1, nil])
+            Test assertEqual(c col("y") toArray, ["a", "b"])
+            Test assertEqual(c col("z") toArray, [nil, true])
+        }
+    }
+
+    Test describe("summaries") {
+        Test it("reduces the numeric columns") {
+            Test assertEqual(people sum get("age"), 203)
+            assertNear(people mean get("age"), 50.75)
+            Test assertFalse(people mean has("name"))
+            Test assertEqual(people max get("age"), 85)
+            Test assertEqual(people count get("age"), 4)
+            Test assertEqual(people count get("name"), 5)
+        }
+        Test it("describes") {
+            d = people describe
+            Test assertEqual(d names, ["stat", "age"])
+            Test assertEqual(d col("stat") toArray, ["count", "mean", "std", "min", "25%", "50%", "75%", "max"])
+            Test assertEqual(d col("age") at(0), 4)
+            assertNear(d col("age") at(5), 41)
+        }
+        Test it("counts values in a column") {
+            vc = people valueCounts("team")
+            Test assertEqual(vc col("team") toArray, ["a", "b"])
+            Test assertEqual(vc col("count") toArray, [3, 2])
+        }
+        Test it("reports column info") {
+            text = people info
+            Test assertTrue(text contains("5 rows, 3 columns"))
+            Test assertTrue(text contains("1 nil"))
+        }
+    }
+
+    Test describe("conversion") {
+        Test it("goes back to rows and columns") {
+            rs = people head(1) toRows
+            Test assertEqual(rs at(0) get("name"), "Ada")
+            Test assertEqual(people toColumns get("team"), ["a", "b", "a", "b", "a"])
+            Test assertEqual(DataFrame fromRows(people toRows), people)
+        }
+        Test it("compares frames with ==") {
+            Test assertTrue(people == people select(["name", "age", "team"]))
+            Test assertFalse(people == people select(["age", "name", "team"]))
+            Test assertFalse(people == people head(2))
+        }
+    }
+
+    Test describe("printing") {
+        Test it("aligns a table") {
+            df = DataFrame fromColumns(#{n: [1, 22], s: ["a", "bbb"], f: [1.5, nil]})
+            Test assertEqual(df toString, "    n  s      f\n0   1  a    1.5\n1  22  bbb  nil")
+        }
+        Test it("cuts long frames in the middle") {
+            df = DataFrame fromColumns(#{n: 1..25})
+            text = df toString
+            Test assertTrue(text contains("..."))
+            Test assertTrue(text contains("[25 rows x 1 columns]"))
+            Test assertTrue(df toString(30) contains("12  13"))
+        }
+    }
+}
+
+Test run

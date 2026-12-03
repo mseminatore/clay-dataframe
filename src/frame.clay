@@ -1,0 +1,422 @@
+// DataFrame: a table of named Series columns of equal length.
+//
+//   df = DataFrame fromColumns(#{name: ["Ada", "Alan", "Grace"], age: [36, 41, 85]})
+//   df shape                          // [3, 2]
+//   df where(df col("age") gt(40))    // the rows for Alan and Grace
+//   df sort("age", #{desc: true}) head(1) row(0)   // {name: Grace, age: 85}
+//
+// Rows are numbered 0..rows-1 (there is no row index), a row read out is a
+// Dict of column name to value, and nil means "missing". Every operation
+// returns a new DataFrame; the receiver is never changed.
+
+DataFrame = Object clone {
+    _cols = nil      // Dict: column name → Series, in column order
+    _nrows = 0
+
+    init() {
+        _cols = Dict clone
+        _nrows = 0
+    }
+
+    // ---- building ----
+
+    isFrame(v) {
+        (v != nil) && (v type != "Number") && v hasSlot("_cols") && v hasSlot("_nrows")
+    }
+
+    // A frame over cols (name → Series, all of length nrows), which it keeps
+    _make(cols, nrows) {
+        f = DataFrame clone
+        f _cols = cols
+        f _nrows = nrows
+        f
+    }
+
+    // #{name: arrayOrSeries, ...}; every column must have the same length
+    fromColumns(columns) {
+        cols = Dict clone
+        nrows = nil
+        columns each { |k, v|
+            s = Series new(v, k)
+            (nrows == nil) ifTrue { nrows = s size } ifFalse {
+                (s size != nrows) ifTrue {
+                    raise("DataFrame: column '" + k + "' has ${s size} values, expected ${nrows}")
+                }
+            }
+            cols set(k, s)
+        }
+        DataFrame _make(cols, nrows ?? 0)
+    }
+
+    // An Array of Series, each named
+    fromSeries(list) {
+        d = Dict clone
+        list each { |s|
+            (s name == nil) ifTrue { raise("DataFrame fromSeries: every Series needs a name") }
+            (d has(s name)) ifTrue { raise("DataFrame fromSeries: duplicate column '" + s name + "'") }
+            d set(s name, s)
+        }
+        DataFrame fromColumns(d)
+    }
+
+    // An Array of Dicts (what Db query and Csv parseWithHeader give). The
+    // columns are names, or every key in order of first appearance; a row
+    // without a key gets nil there.
+    fromRows(rows, names = nil) {
+        cols = names
+        (cols == nil) ifTrue {
+            seen = Dict clone
+            cols = []
+            rows each { |r|
+                r keys each { |k| (seen has(k)) ifFalse { seen set(k, true); cols append(k) } }
+            }
+        }
+        d = Dict clone
+        cols each { |c| d set(c, rows map { |r| r get(c) }) }
+        f = DataFrame fromColumns(d)
+        (cols size == 0) ifTrue { f _nrows = rows size }
+        f
+    }
+
+    // An Array of Arrays, one per row, and the column names
+    fromArrays(rows, names) {
+        rows each { |r|
+            (r size != names size) ifTrue {
+                raise("DataFrame fromArrays: a row has ${r size} values for ${names size} columns")
+            }
+        }
+        d = Dict clone
+        names size times { |j| d set(names at(j), rows map { |r| r at(j) }) }
+        f = DataFrame fromColumns(d)
+        (names size == 0) ifTrue { f _nrows = rows size }
+        f
+    }
+
+    // ---- shape and columns ----
+
+    rows() { _nrows }
+    cols() { _cols size }
+    shape() { [_nrows, _cols size] }
+    isEmpty() { _nrows == 0 }
+    names() { _cols keys }
+    has(name) { _cols has(name) }
+
+    types() {
+        d = Dict clone
+        _cols each { |k, s| d set(k, s dtype) }
+        d
+    }
+
+    col(name) {
+        (_cols has(name)) ifFalse {
+            raise("DataFrame: no column '" + name toString + "' (columns: " + (_cols keys) join(", ") + ")")
+        }
+        _cols get(name)
+    }
+
+    _names(nameOrNames) {
+        list = (nameOrNames type == "Array") ifTrue { nameOrNames } ifFalse { [nameOrNames] }
+        list each { |n| self col(n) }       // raises for an unknown name
+        list
+    }
+
+    select(nameOrNames) {
+        d = Dict clone
+        (self _names(nameOrNames)) each { |n| d set(n, _cols get(n)) }
+        DataFrame _make(d, _nrows)
+    }
+
+    drop(nameOrNames) {
+        gone = Dict clone
+        (self _names(nameOrNames)) each { |n| gone set(n, true) }
+        d = Dict clone
+        _cols each { |k, s| (gone has(k)) ifFalse { d set(k, s) } }
+        DataFrame _make(d, _nrows)
+    }
+
+    // #{old: "new", ...}
+    rename(mapping) {
+        mapping keys each { |k| self col(k) }
+        d = Dict clone
+        _cols each { |k, s|
+            nk = (mapping has(k)) ifTrue { mapping get(k) } ifFalse { k }
+            (d has(nk)) ifTrue { raise("DataFrame rename: two columns would be named '" + nk + "'") }
+            d set(nk, s rename(nk))
+        }
+        DataFrame _make(d, _nrows)
+    }
+
+    // A new or replaced column (a replaced one keeps its place). value is a
+    // Series or Array of rows values, a block given each row as a Dict, or a
+    // single value for every row.
+    withColumn(name, value) {
+        s = nil
+        (Series isSeries(value)) ifTrue { s = value rename(name) } ifFalse {
+            t = (value == nil) ifTrue { "Nil" } ifFalse { value type }
+            (t == "Array") ifTrue { s = Series new(value, name) }
+            (t == "Range") ifTrue { s = Series new(value, name) }
+            (t == "Block") ifTrue {
+                s = Series new((Series _iota(_nrows)) map { |i| value(self row(i)) }, name)
+            }
+            (s == nil) ifTrue {
+                vals = []
+                _nrows times { vals append(value) }
+                s = Series new(vals, name)
+            }
+        }
+        ((s size != _nrows) && (_cols size > 0)) ifTrue {
+            raise("DataFrame withColumn: '" + name + "' has ${s size} values for ${_nrows} rows")
+        }
+        d = Dict clone
+        _cols each { |k, c| d set(k, (k == name) ifTrue { s } ifFalse { c }) }
+        (d has(name)) ifFalse { d set(name, s) }
+        DataFrame _make(d, (_cols size == 0) ifTrue { s size } ifFalse { _nrows })
+    }
+
+    // #{col: "float", ...}
+    cast(mapping) {
+        mapping keys each { |k| self col(k) }
+        self _mapCols { |k, s| (mapping has(k)) ifTrue { s cast(mapping get(k)) } ifFalse { s } }
+    }
+
+    // block(name, series) gives each column's new Series
+    _mapCols(block) {
+        d = Dict clone
+        _cols each { |k, s| d set(k, block(k, s)) }
+        DataFrame _make(d, _nrows)
+    }
+
+    _optCols(opts) {
+        ((opts != nil) && (opts has("cols"))) ifTrue { self _names(opts get("cols")) } ifFalse { _cols keys }
+    }
+
+    _colSet(list) {
+        d = Dict clone
+        list each { |n| d set(n, true) }
+        d
+    }
+
+    // replace(0, nil, #{cols: ["BP", "BMI"]}); without cols, in every column
+    replace(old, new, opts = nil) {
+        which = self _colSet(self _optCols(opts))
+        self _mapCols { |k, s| (which has(k)) ifTrue { s replace(old, new) } ifFalse { s } }
+    }
+
+    // One value for every nil, or a Dict of column → value
+    fillNil(value) {
+        ((value != nil) && (value type == "Dict")) ifTrue {
+            value keys each { |k| self col(k) }
+            return self _mapCols { |k, s| (value has(k)) ifTrue { s fillNil(value get(k)) } ifFalse { s } }
+        }
+        self _mapCols { |k, s| s fillNil(value) }
+    }
+
+    // Drops the rows with a nil in any of opts' cols (default: all columns)
+    dropNil(opts = nil) {
+        check = (self _optCols(opts)) map { |n| (_cols get(n)) _values }
+        keep = []
+        _nrows times { |i|
+            ok = true
+            check each { |vals| (vals at(i) == nil) ifTrue { ok = false } }
+            ok ifTrue { keep append(i) }
+        }
+        self take(keep)
+    }
+
+    // ---- rows ----
+
+    // Row i as a Dict (negative counts from the end)
+    row(i) {
+        j = (i < 0) ifTrue { i + _nrows } ifFalse { i }
+        ((j < 0) || (j >= _nrows)) ifTrue { raise("DataFrame row: ${i} is out of range for ${_nrows} rows") }
+        d = Dict clone
+        _cols each { |k, s| d set(k, s _values at(j)) }
+        d
+    }
+
+    // block(rowDict, index) for each row
+    each(block) {
+        _nrows times { |i| block(self row(i), i) }
+        self
+    }
+
+    take(indices) {
+        d = Dict clone
+        _cols each { |k, s| d set(k, s take(indices)) }
+        DataFrame _make(d, indices size)
+    }
+
+    slice(start, stop = nil) {
+        a = Math max(0, Math min(start, _nrows))
+        b = (stop == nil) ifTrue { _nrows } ifFalse { Math max(a, Math min(stop, _nrows)) }
+        self take(Series _iota(b - a) map { |i| a + i })
+    }
+
+    head(n = 5) { self slice(0, n) }
+    tail(n = 5) { self slice(Math max(0, _nrows - n)) }
+
+    // The rows where mask (a bool Series or Array) is true; nil counts as false
+    where(mask) {
+        vals = nil
+        (Series isSeries(mask)) ifTrue { vals = mask _values }
+        ((mask != nil) && (mask type == "Array")) ifTrue { vals = mask }
+        (vals == nil) ifTrue {
+            raise("DataFrame where: expected a bool Series or Array, got " + ((mask == nil) ifTrue { "nil" } ifFalse { mask type }) +
+                  " (compare columns with gt/lt/eq..., not > < ==)")
+        }
+        (vals size != _nrows) ifTrue { raise("DataFrame where: mask has ${vals size} values for ${_nrows} rows") }
+        keep = []
+        _nrows times { |i| (vals at(i) == true) ifTrue { keep append(i) } }
+        self take(keep)
+    }
+
+    // The rows for which block(rowDict) is true
+    filter(block) {
+        keep = []
+        _nrows times { |i| (block(self row(i)) == true) ifTrue { keep append(i) } }
+        self take(keep)
+    }
+
+    // sort("age") or sort(["team", "age"], #{desc: [false, true]}): stable,
+    // nils last
+    sort(by, opts = nil) {
+        keys = self _names(by)
+        desc = ((opts != nil) && (opts has("desc"))) ifTrue { opts get("desc") } ifFalse { false }
+        descs = (desc type == "Array") ifTrue { desc } ifFalse { keys map { |k| desc } }
+        (descs size != keys size) ifTrue { raise("DataFrame sort: desc has ${descs size} entries for ${keys size} columns") }
+        order = Series _iota(_nrows)
+        // least significant key first: each pass is stable
+        k = keys size - 1
+        { k >= 0 } whileTrue {
+            order = Series _bucketSort(order, Series _ranks((_cols get(keys at(k))) _values, descs at(k) == true))
+            k = k - 1
+        }
+        self take(order)
+    }
+
+    // The rows of both; columns are matched by name, and one only one side
+    // has is nil on the other
+    concat(other) {
+        (DataFrame isFrame(other)) ifFalse { raise("DataFrame concat: expected a DataFrame") }
+        names = (_cols keys) + ((other names) filter { |n| (_cols has(n)) not })
+        d = Dict clone
+        names each { |n|
+            a = (_cols has(n)) ifTrue { (_cols get(n)) _values } ifFalse { self _nils(_nrows) }
+            b = (other has(n)) ifTrue { (other col(n)) _values } ifFalse { self _nils(other rows) }
+            d set(n, Series _make(a + b, n))
+        }
+        DataFrame _make(d, _nrows + other rows)
+    }
+
+    _nils(n) {
+        out = []
+        n times { out append(nil) }
+        out
+    }
+
+    valueCounts(name) { (self col(name)) valueCounts }
+
+    // ---- summaries ----
+
+    _numericCols() { (_cols keys) filter { |k| (_cols get(k)) isNumeric } }
+
+    _reduce(block) {
+        d = Dict clone
+        (self _numericCols) each { |k| d set(k, block(_cols get(k))) }
+        d
+    }
+
+    // Dicts of column → value, over the numeric columns (count: every column)
+    sum() { self _reduce { |s| s sum } }
+    mean() { self _reduce { |s| s mean } }
+    median() { self _reduce { |s| s median } }
+    std() { self _reduce { |s| s std } }
+    var() { self _reduce { |s| s var } }
+    min() { self _reduce { |s| s min } }
+    max() { self _reduce { |s| s max } }
+
+    count() {
+        d = Dict clone
+        _cols each { |k, s| d set(k, s count) }
+        d
+    }
+
+    // count, mean, std, min, quartiles and max of each numeric column, one row
+    // per statistic
+    describe() {
+        stats = ["count", "mean", "std", "min", "25%", "50%", "75%", "max"]
+        d = Dict clone
+        d set("stat", stats)
+        (self _numericCols) each { |k|
+            s = _cols get(k)
+            d set(k, [s count, s mean, s std, s min, s quantile(0.25), s quantile(0.5), s quantile(0.75), s max])
+        }
+        DataFrame fromColumns(d)
+    }
+
+    // One line per column: name, dtype and how many values are nil
+    info() {
+        lines = ["${_nrows} rows, ${_cols size} columns"]
+        w = (_cols keys) reduce(0) { |acc, k| Math max(acc, k length) }
+        _cols each { |k, s|
+            lines append("  " + k padRight(w) + "  " + s dtype padRight(6) + "  ${s nilCount} nil")
+        }
+        lines join("\n")
+    }
+
+    // ---- conversion ----
+
+    toRows() { (Series _iota(_nrows)) map { |i| self row(i) } }
+
+    toColumns() {
+        d = Dict clone
+        _cols each { |k, s| d set(k, s toArray) }
+        d
+    }
+
+    // Same column names in the same order, and equal columns
+    ==(other) {
+        (DataFrame isFrame(other)) ifFalse { return false }
+        (_nrows != other rows) ifTrue { return false }
+        ((_cols keys) == (other names)) ifFalse { return false }
+        _cols each { |k, s| ((s == (other col(k))) ifFalse { return false }) }
+        true
+    }
+
+    // An aligned table: at most maxRows rows, the first and last half when
+    // there are more
+    toString(maxRows = 10) {
+        names = _cols keys
+        n = _nrows
+        half = Math max(1, maxRows / 2)
+        cut = n > maxRows
+        idx = cut ifTrue {
+            (Series _iota(half)) + ((Series _iota(half)) map { |i| n - half + i })
+        } ifFalse { Series _iota(n) }
+        iw = (n == 0) ifTrue { 1 } ifFalse { (n - 1) toString length }
+        columns = names map { |k|
+            s = _cols get(k)
+            cells = idx map { |i| Series format(s _values at(i), s dtype) }
+            w = cells reduce(k length) { |acc, c| Math max(acc, c length) }
+            [k, cells, w, s dtype == "string"]
+        }
+        line = { |label, getCell|
+            parts = [label padLeft(iw)]
+            last = columns size - 1
+            columns size times { |j|
+                c = columns at(j)
+                cell = getCell(c)
+                // strings line up on the left (unpadded at the end of the line)
+                parts append(c at(3) ifTrue { (j == last) ifTrue { cell } ifFalse { cell padRight(c at(2)) } } ifFalse { cell padLeft(c at(2)) })
+            }
+            parts join("  ")
+        }
+        out = [line value("", { |c| c at(0) })]
+        idx size times { |r|
+            (cut && r == half) ifTrue { out append(line value("...", { |c| "..." })) }
+            out append(line value((idx at(r)) toString, { |c| (c at(1)) at(r) }))
+        }
+        cut ifTrue { out append("[${n} rows x ${names size} columns]") }
+        out join("\n")
+    }
+}

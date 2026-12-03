@@ -1,0 +1,552 @@
+// Series: one named column of values, the building block of a DataFrame.
+//
+// Values live in an Array; nil means "missing". Every operation returns a new
+// Series and leaves the receiver as it was.
+//
+//   s = Series new([3, 1, nil, 4], "x")
+//   s mean                 // 2.6666667 (nil is skipped)
+//   (s * 2) toArray        // [6, 2, nil, 8]
+//   s gt(2) toArray        // [true, false, false, true]
+//
+// dtype is one of "int", "float", "string", "bool", "object" (mixed or other
+// values) or "nil" (empty, or nothing but nil).
+//
+// Elementwise comparisons are methods (gt, ge, lt, le, eq, ne), not the
+// operators: the VM turns the result of an overloaded < > <= >= == != into
+// true/false, so `s > 2` could not give a Series.
+
+Series = Object clone {
+    _values = nil
+    _name = nil
+    _dtype = nil
+
+    // Series new(arrayOrRangeOrSeries, name)
+    init(data = nil, name = nil) {
+        src = Series _arrayOf(data)
+        _values = [] + src
+        _name = (name == nil && Series isSeries(data)) ifTrue { data name } ifFalse { name }
+        _dtype = Series _infer(_values)
+    }
+
+    // ---- type helpers (sent to the Series prototype) ----
+
+    isSeries(v) {
+        (v != nil) && (v type != "Number") && v hasSlot("_values") && v hasSlot("_dtype")
+    }
+
+    // A new Series over arr, which it keeps (no copy): only for arrays
+    // nothing else holds
+    _make(arr, nm, dt = nil) {
+        s = Series clone
+        s _values = arr
+        s _name = nm
+        s _dtype = (dt == nil) ifTrue { Series _infer(arr) } ifFalse { dt }
+        s
+    }
+
+    _arrayOf(data) {
+        (data == nil) ifTrue { return [] }
+        (Series isSeries(data)) ifTrue { return data _values }
+        t = data type
+        (t == "Array") ifTrue { return data }
+        (t == "Range") ifTrue { return data toArray }
+        raise("Series: expected an Array, Range or Series, got " + t)
+    }
+
+    // Floats and integers both report type Number, and 3.0 prints as 3, but
+    // only for an integer does (2x + 1) / 2 come back to x (integer division
+    // truncates toward zero, so a negative x uses 2x - 1). Beyond 2^59, where
+    // 2x could overflow, a float prints with an exponent and an integer never does.
+    isFloat(x) {
+        (x type != "Number") ifTrue { return false }
+        ((x > 576460752303423487) || (x < -576460752303423487)) ifTrue {
+            return x toString contains("e")
+        }
+        (x < 0) ifTrue { return (x * 2 - 1) / 2 != x }
+        (x * 2 + 1) / 2 != x
+    }
+
+    kindOf(v) {
+        (v == nil) ifTrue { return "nil" }
+        t = v type
+        (t == "Number") ifTrue { return (Series isFloat(v)) ifTrue { "float" } ifFalse { "int" } }
+        (t == "String") ifTrue { return "string" }
+        (t == "Boolean") ifTrue { return "bool" }
+        "object"
+    }
+
+    _infer(arr) {
+        kind = "nil"
+        n = arr size
+        n times { |i|
+            v = arr at(i)
+            (v != nil) ifTrue {
+                k = Series kindOf(v)
+                (kind == "nil") ifTrue {
+                    kind = k
+                } ifFalse {
+                    (kind != k) ifTrue {
+                        ((kind == "int" || kind == "float") && (k == "int" || k == "float")) ifTrue {
+                            kind = "float"
+                        } ifFalse {
+                            return "object"
+                        }
+                    }
+                }
+            }
+        }
+        kind
+    }
+
+    // A Dict key for a value: equal values get equal keys (3 and 3.0 too)
+    _key(v) {
+        t = v type
+        (t == "Number") ifTrue { return "n" + v toString }
+        (t == "String") ifTrue { return "s" + v }
+        (t == "Boolean") ifTrue { return "b" + v toString }
+        "o" + v toString
+    }
+
+    // -1, 0 or 1. Numbers by value, strings byte by byte, false before true
+    compare(a, b) {
+        (a == b) ifTrue { return 0 }
+        ((a type == "Number") && (b type == "Number")) ifTrue {
+            return (a < b) ifTrue { -1 } ifFalse { 1 }
+        }
+        ((a type == "String") && (b type == "String")) ifTrue {
+            return (([a, b] sort at(0)) == a) ifTrue { -1 } ifFalse { 1 }
+        }
+        ((a type == "Boolean") && (b type == "Boolean")) ifTrue {
+            return (a == false) ifTrue { -1 } ifFalse { 1 }
+        }
+        raise("Series: cannot compare " + a type + " with " + b type)
+    }
+
+    // Each value's place in sorted order, as an int (equal values share one);
+    // nil gets the count of distinct values, so it sorts last either way
+    _ranks(arr, desc = false) {
+        seen = Dict clone
+        distinct = []
+        arr each { |v|
+            (v != nil) ifTrue {
+                k = Series _key(v)
+                (seen has(k)) ifFalse {
+                    seen set(k, true)
+                    distinct append((v type == "Boolean") ifTrue { (v) ifTrue { 1 } ifFalse { 0 } } ifFalse { v })
+                }
+            }
+        }
+        // booleans sort as 0/1; any other mix is left to Array sort's order
+        sorted = distinct sort
+        u = sorted size
+        rank = Dict clone
+        u times { |i|
+            r = desc ifTrue { u - 1 - i } ifFalse { i }
+            rank set(Series _key(sorted at(i)), r)
+        }
+        arr map { |v|
+            (v == nil) ifTrue { u } ifFalse {
+                (v type == "Boolean") ifTrue {
+                    rank get(Series _key((v) ifTrue { 1 } ifFalse { 0 }))
+                } ifFalse {
+                    rank get(Series _key(v))
+                }
+            }
+        }
+    }
+
+    // Stable bucket pass: order sorted by ranks (ints 0..maxRank)
+    _bucketSort(order, ranks) {
+        nb = 0
+        ranks each { |r| (r >= nb) ifTrue { nb = r + 1 } }
+        buckets = []
+        nb times { buckets append([]) }
+        order each { |i| (buckets at(ranks at(i))) append(i) }
+        out = []
+        buckets each { |b| b each { |i| out append(i) } }
+        out
+    }
+
+    _iota(n) {
+        out = []
+        n times { |i| out append(i) }
+        out
+    }
+
+    // ---- basics ----
+
+    name() { _name }
+    dtype() { _dtype }
+    size() { _values size }
+    length() { _values size }
+    toArray() { [] + _values }
+    isNumeric() { (_dtype == "int") || (_dtype == "float") }
+
+    rename(newName) { Series _make(_values, newName, _dtype) }
+
+    // Negative i counts from the end; out of range gives nil, like Array at
+    at(i) {
+        n = _values size
+        j = (i < 0) ifTrue { i + n } ifFalse { i }
+        ((j < 0) || (j >= n)) ifTrue { return nil }
+        _values at(j)
+    }
+
+    first() { self at(0) }
+    last() { self at(-1) }
+
+    each(block) {
+        n = _values size
+        n times { |i| block(_values at(i), i) }
+        self
+    }
+
+    // The values at the given indices, in that order
+    take(indices) {
+        n = _values size
+        out = indices map { |i|
+            ((i < 0) || (i >= n)) ifTrue { raise("Series take: index ${i} out of range for size ${n}") }
+            _values at(i)
+        }
+        Series _make(out, _name, _dtype)
+    }
+
+    slice(start, stop = nil) {
+        n = _values size
+        a = Math max(0, Math min(start, n))
+        b = (stop == nil) ifTrue { n } ifFalse { Math max(a, Math min(stop, n)) }
+        Series _make(_values slice(a, b), _name, _dtype)
+    }
+
+    head(n = 5) { self slice(0, n) }
+    tail(n = 5) { self slice(Math max(0, _values size - n)) }
+
+    // Same values in the same order (the name is not compared)
+    ==(other) {
+        (Series isSeries(other)) ifFalse { return false }
+        _values == other _values
+    }
+
+    // ---- elementwise ----
+
+    // block(a, b) for each pair; other is a Series, an Array or one value used
+    // for every element. With skipNil, a pair with a nil gives nilResult.
+    _zip(other, block, skipNil = true, nilResult = nil) {
+        n = _values size
+        ov = nil
+        (Series isSeries(other)) ifTrue { ov = other _values }
+        ((other != nil) && (other type == "Array")) ifTrue { ov = other }
+        ((ov != nil) && (ov size != n)) ifTrue {
+            raise("Series: length mismatch (${n} and ${ov size})")
+        }
+        out = []
+        n times { |i|
+            a = _values at(i)
+            b = (ov == nil) ifTrue { other } ifFalse { ov at(i) }
+            ((skipNil) && ((a == nil) || (b == nil))) ifTrue {
+                out append(nilResult)
+            } ifFalse {
+                out append(block(a, b))
+            }
+        }
+        out
+    }
+
+    _arith(other, block) { Series _make(self _zip(other, block), _name) }
+
+    +(other) { self _arith(other, { |a, b| a + b }) }
+    -(other) { self _arith(other, { |a, b| a - b }) }
+    *(other) { self _arith(other, { |a, b| a * b }) }
+    // true division, as in pandas: 7 / 2 is 3.5 (intDiv for 3)
+    /(other) { self _arith(other, { |a, b| a toFloat / b }) }
+    intDiv(other) { self _arith(other, { |a, b| (a / b) toInt }) }
+    %(other) { self _arith(other, { |a, b| a % b }) }
+    negated() { self map { |v| 0 - v } }
+    abs() { self map { |v| v abs } }
+
+    // round(0) gives integers; round(2) floats with two decimals
+    round(digits = 0) {
+        (digits == 0) ifTrue { return self map { |v| Math round(v) } }
+        f = Math pow(10, digits)
+        self map { |v| Math round(v * f) toFloat / f }
+    }
+
+    _cmp(other, block, nilResult = false) {
+        Series _make(self _zip(other, block, true, nilResult), _name, "bool")
+    }
+
+    // comparisons give a bool Series; a nil on either side gives false (true for ne)
+    gt(other) { self _cmp(other, { |a, b| Series compare(a, b) > 0 }) }
+    ge(other) { self _cmp(other, { |a, b| Series compare(a, b) >= 0 }) }
+    lt(other) { self _cmp(other, { |a, b| Series compare(a, b) < 0 }) }
+    le(other) { self _cmp(other, { |a, b| Series compare(a, b) <= 0 }) }
+    eq(other) { self _cmp(other, { |a, b| a == b }) }
+    ne(other) { self _cmp(other, { |a, b| a != b }, true) }
+
+    // inclusive at both ends
+    between(lo, hi) {
+        Series _make(_values map { |v|
+            (v == nil) ifTrue { false } ifFalse {
+                (Series compare(v, lo) >= 0) && (Series compare(v, hi) <= 0)
+            }
+        }, _name, "bool")
+    }
+
+    isIn(items) {
+        set = Dict clone
+        (Series _arrayOf(items)) each { |v| (v != nil) ifTrue { set set(Series _key(v), true) } }
+        Series _make(_values map { |v| (v != nil) && (set has(Series _key(v))) }, _name, "bool")
+    }
+
+    // Boolean logic for masks: nil counts as false. Parenthesize the
+    // comparisons, & and | bind tighter: (a gt(1)) & (b lt(5)) is fine as is
+    &(other) { self _cmp(other, { |a, b| (a == true) && (b == true) }, false) }
+    |(other) {
+        Series _make(self _zip(other, { |a, b| (a == true) || (b == true) }, false), _name, "bool")
+    }
+    not() { Series _make(_values map { |v| v != true }, _name, "bool") }
+
+    // block(value) for each value; nil stays nil without calling it
+    map(block) {
+        Series _make(_values map { |v| (v == nil) ifTrue { nil } ifFalse { block(v) } }, _name)
+    }
+
+    isNil() { Series _make(_values map { |v| v == nil }, _name, "bool") }
+    notNil() { Series _make(_values map { |v| v != nil }, _name, "bool") }
+
+    fillNil(value) {
+        Series _make(_values map { |v| (v == nil) ifTrue { value } ifFalse { v } }, _name)
+    }
+
+    dropNil() { Series _make(_values filter { |v| v != nil }, _name, _dtype) }
+
+    replace(old, new) {
+        (old == nil) ifTrue { return self fillNil(new) }
+        Series _make(_values map { |v| ((v != nil) && (v == old)) ifTrue { new } ifFalse { v } }, _name)
+    }
+
+    // "int", "float", "string" or "bool"; nil stays nil
+    cast(kind) {
+        (kind == "string") ifTrue { return Series _make(_values map { |v| (v == nil) ifTrue { nil } ifFalse { v toString } }, _name, "string") }
+        conv = nil
+        (kind == "int") ifTrue { conv = { |v| Series _toInt(v) } }
+        (kind == "float") ifTrue { conv = { |v| Series _toFloat(v) } }
+        (kind == "bool") ifTrue { conv = { |v| Series _toBool(v) } }
+        (conv == nil) ifTrue { raise("Series cast: unknown type '" + kind toString + "' (int, float, string or bool)") }
+        Series _make(_values map { |v| (v == nil) ifTrue { nil } ifFalse { conv(v) } }, _name)
+    }
+
+    _toInt(v) {
+        t = v type
+        (t == "Number") ifTrue { return v toInt }
+        (t == "Boolean") ifTrue { return (v) ifTrue { 1 } ifFalse { 0 } }
+        (t == "String") ifTrue {
+            r = try { v trim toFloat } catch { |e| raise("Series cast: '" + v + "' is not a number") }
+            return r toInt
+        }
+        raise("Series cast: cannot make an int from " + t)
+    }
+
+    _toFloat(v) {
+        t = v type
+        (t == "Number") ifTrue { return v toFloat }
+        (t == "Boolean") ifTrue { return (v) ifTrue { 1.0 } ifFalse { 0.0 } }
+        (t == "String") ifTrue {
+            return try { v trim toFloat } catch { |e| raise("Series cast: '" + v + "' is not a number") }
+        }
+        raise("Series cast: cannot make a float from " + t)
+    }
+
+    _toBool(v) {
+        t = v type
+        (t == "Boolean") ifTrue { return v }
+        (t == "Number") ifTrue { return v != 0 }
+        (t == "String") ifTrue {
+            s = v trim lower
+            ((s == "true") || (s == "yes") || (s == "1")) ifTrue { return true }
+            ((s == "false") || (s == "no") || (s == "0") || (s == "")) ifTrue { return false }
+            raise("Series cast: '" + v + "' is not a boolean")
+        }
+        raise("Series cast: cannot make a bool from " + t)
+    }
+
+    // ---- order ----
+
+    // Indices that sort the values (stable; nil last)
+    argsort(desc = false) {
+        Series _bucketSort(Series _iota(_values size), Series _ranks(_values, desc))
+    }
+
+    sort(desc = false) { self take(self argsort(desc)) }
+
+    // Distinct non-nil values in the order they first appear
+    unique() {
+        seen = Dict clone
+        out = []
+        _values each { |v|
+            (v != nil) ifTrue {
+                k = Series _key(v)
+                (seen has(k)) ifFalse { seen set(k, true); out append(v) }
+            }
+        }
+        Series _make(out, _name, _dtype)
+    }
+
+    nunique() { self unique size }
+
+    // A DataFrame of each distinct value and how often it appears, most
+    // frequent first (ties in order of first appearance); nil is not counted
+    valueCounts() {
+        counts = Dict clone
+        firsts = []
+        _values each { |v|
+            (v != nil) ifTrue {
+                k = Series _key(v)
+                (counts has(k)) ifTrue { counts set(k, counts get(k) + 1) } ifFalse {
+                    counts set(k, 1)
+                    firsts append(v)
+                }
+            }
+        }
+        cs = firsts map { |v| counts get(Series _key(v)) }
+        order = Series _bucketSort(Series _iota(firsts size), Series _ranks(cs, true))
+        col = (_name == nil) ifTrue { "value" } ifFalse { _name }
+        d = Dict clone
+        d set(col, order map { |i| firsts at(i) })
+        d set("count", order map { |i| cs at(i) })
+        DataFrame fromColumns(d)
+    }
+
+    // ---- running values ----
+
+    cumsum() {
+        total = 0
+        Series _make(_values map { |v|
+            (v == nil) ifTrue { nil } ifFalse { total = total + v; total }
+        }, _name)
+    }
+
+    // value minus the one n places before (nil for the first n)
+    diff(n = 1) {
+        Series _make(Series _iota(_values size) map { |i|
+            a = _values at(i)
+            b = (i >= n) ifTrue { _values at(i - n) } ifFalse { nil }
+            ((a == nil) || (b == nil)) ifTrue { nil } ifFalse { a - b }
+        }, _name)
+    }
+
+    // values moved n places later (earlier for a negative n); fill takes the gap
+    shift(n = 1, fill = nil) {
+        sz = _values size
+        Series _make(Series _iota(sz) map { |i|
+            j = i - n
+            ((j < 0) || (j >= sz)) ifTrue { fill } ifFalse { _values at(j) }
+        }, _name)
+    }
+
+    // ---- reductions (nil is skipped) ----
+
+    _present() { _values filter { |v| v != nil } }
+
+    _numbers(what) {
+        vals = self _present
+        vals map { |v|
+            t = v type
+            (t == "Boolean") ifTrue { (v) ifTrue { 1 } ifFalse { 0 } } ifFalse {
+                (t != "Number") ifTrue { raise("Series " + what + ": '" + v toString + "' is not a number") }
+                v
+            }
+        }
+    }
+
+    count() { (self _present) size }
+    nilCount() { _values size - (self _present) size }
+
+    // booleans count as 1 and 0, so (s gt(5)) sum counts the matches
+    sum() { (self _numbers("sum")) reduce(0) { |acc, v| acc + v } }
+
+    mean() {
+        vals = self _numbers("mean")
+        (vals size == 0) ifTrue { return nil }
+        (vals reduce(0) { |acc, v| acc + v }) toFloat / vals size
+    }
+
+    // sample variance (divides by n - 1); ddof 0 for the population's
+    var(ddof = 1) {
+        vals = self _numbers("var")
+        n = vals size
+        (n - ddof <= 0) ifTrue { return nil }
+        m = (vals reduce(0) { |acc, v| acc + v }) toFloat / n
+        ss = vals reduce(0.0) { |acc, v| acc + (v - m) * (v - m) }
+        ss / (n - ddof)
+    }
+
+    std(ddof = 1) {
+        v = self var(ddof)
+        (v == nil) ifTrue { nil } ifFalse { Math sqrt(v) }
+    }
+
+    min() {
+        vals = self _present
+        (vals size == 0) ifTrue { return nil }
+        (self isNumeric) ifTrue { return vals min }
+        best = vals at(0)
+        vals each { |v| (Series compare(v, best) < 0) ifTrue { best = v } }
+        best
+    }
+
+    max() {
+        vals = self _present
+        (vals size == 0) ifTrue { return nil }
+        (self isNumeric) ifTrue { return vals max }
+        best = vals at(0)
+        vals each { |v| (Series compare(v, best) > 0) ifTrue { best = v } }
+        best
+    }
+
+    // linear interpolation between the closest ranks, as pandas does
+    quantile(q) {
+        ((q < 0) || (q > 1)) ifTrue { raise("Series quantile: q must be between 0 and 1") }
+        vals = (self _numbers("quantile")) sort
+        n = vals size
+        (n == 0) ifTrue { return nil }
+        pos = q * (n - 1)
+        lo = Math floor(pos)
+        hi = Math ceil(pos)
+        (lo == hi) ifTrue { return vals at(lo) }
+        a = vals at(lo)
+        a + (vals at(hi) - a) * (pos - lo)
+    }
+
+    median() { self quantile(0.5) }
+
+    // ---- text ----
+
+    // How a value is shown in a table: a whole float keeps a ".0"
+    format(v, dt = nil) {
+        (v == nil) ifTrue { return "nil" }
+        s = v toString
+        k = (dt == nil) ifTrue { Series kindOf(v) } ifFalse { dt }
+        ((k == "float") && (v type == "Number")) ifTrue {
+            ((s contains(".")) || (s contains("e")) || (s contains("n"))) ifFalse { s = s + ".0" }
+        }
+        s
+    }
+
+    toString() {
+        n = _values size
+        limit = 10
+        idx = (n > limit) ifTrue { Series _iota(5) + ((Series _iota(5)) map { |i| n - 5 + i }) } ifFalse { Series _iota(n) }
+        cells = idx map { |i| Series format(_values at(i), _dtype) }
+        w = cells reduce(0) { |acc, c| Math max(acc, c length) }
+        iw = (n - 1) toString length
+        lines = []
+        idx size times { |k|
+            (n > limit && k == 5) ifTrue { lines append("...") }
+            lines append((idx at(k)) toString padLeft(iw) + "  " + (cells at(k)) padLeft(w))
+        }
+        label = (_name == nil) ifTrue { "" } ifFalse { "name: " + _name toString + ", " }
+        lines append(label + "size: ${n}, dtype: " + _dtype)
+        lines join("\n")
+    }
+}

@@ -1,0 +1,13 @@
+// dataframe -- tables of named, typed columns: select, filter, sort, summarize
+//
+// Usage:
+//   import("dataframe")
+//
+//   df = DataFrame fromColumns(#{name: ["Ada", "Alan", "Grace"], age: [36, 41, 85]})
+//   df where(df col("age") gt(40)) println
+//   df col("age") mean println              // 54
+//
+// Provides two objects: Series (one column) and DataFrame (a table of them).
+
+import("series.clay")
+import("frame.clay")

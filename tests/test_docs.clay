@@ -99,9 +99,9 @@ DocTest = Object clone {
         "}\n"
     }
 
-    // trailing spaces and blank lines don't count
+    // trailing spaces, \r line ends and final blank lines don't count
     tidy(text) {
-        lines = (text split("\n")) map { |l| l trimRight }
+        lines = ((text replace("\r\n", "\n")) split("\n")) map { |l| l trimRight }
         { (lines size > 0) && ((lines last) == "") } whileTrue { lines pop }
         lines join("\n")
     }
@@ -117,9 +117,11 @@ DocTest = Object clone {
         (r exitCode != 0) ifTrue {
             raise("failed:\n" + r stderr + r stdout)
         }
-        at = r stdout indexOf(marker)
+        // Windows writes \r\n line ends: make them \n before looking
+        out = r stdout replace("\r\n", "\n")
+        at = out indexOf(marker)
         ((at == nil) || (at < 0)) ifTrue { return "" }
-        r stdout slice(at + marker length + 1)
+        out slice(at + marker length + 1)
     }
 
     file(path) {

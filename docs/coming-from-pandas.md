@@ -41,7 +41,10 @@ In the Clay column, `df` is a DataFrame and `s` a Series, as in the pandas one.
 | `s.map(f)`, `s.apply(f)` | `s map { \|v\| ... }` |
 | `s.astype(float)` | `s cast("float")` |
 | `df.isna().sum()` | `df info`, or `s nilCount` per column |
-| `df.fillna(0)`, `df.fillna(df.mean())` | `df fillNil(0)`, `df fillNil(df mean)` |
+| `df.fillna(0)`, `df.fillna(df.mean())` | `df fillNil(0)`, `df fillNil(df mean)` or `df fillNil(#{strategy: "mean"})` |
+| `df.ffill()`, `df.bfill()` | `df fillNil(#{method: "forward"})`, `df fillNil(#{method: "backward"})` |
+| `df["x"].fillna(df.groupby("g")["x"].transform("median"))` | `df fillNil(#{strategy: "median", by: "g", cols: ["x"]})` |
+| `df.mode().iloc[0]` | `df mode` (ties: first to appear, not smallest) |
 | `df.dropna()`, `df.dropna(subset=["a"])` | `df dropNil`, `df dropNil(#{cols: ["a"]})` |
 | `df.replace(0, np.nan)` | `df replace(0, nil)` |
 | `df.sort_values("a", ascending=False)` | `df sort("a", #{desc: true})` |

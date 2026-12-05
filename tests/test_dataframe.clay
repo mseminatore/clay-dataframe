@@ -194,6 +194,32 @@ Test describe("Series") {
             Test assertEqual(s fillNil(0) toArray, [1, 0, 3, 0])
             Test assertEqual(s dropNil toArray, [1, 3])
         }
+        Test it("fills by a strategy or a method") {
+            v = Series new([1, nil, 3, nil, 8])
+            Test assertEqual(v fillNil(#{strategy: "mean"}) toArray, [1, 4, 3, 4, 8])
+            Test assertEqual(v fillNil(#{strategy: "mean"}) dtype, "float")
+            Test assertEqual(v fillNil(#{strategy: "median"}) toArray, [1, 3, 3, 3, 8])
+            Test assertEqual(v fillNil(#{method: "forward"}) toArray, [1, 1, 3, 3, 8])
+            Test assertEqual(v fillNil(#{method: "backward"}) toArray, [1, 3, 3, 8, 8])
+            Test assertEqual(Series new([nil, 2, nil]) fillNil(#{method: "forward"}) toArray, [nil, 2, 2])
+            Test assertEqual(Series new([nil, 2, nil]) fillNil(#{method: "backward"}) toArray, [2, 2, nil])
+            t = Series new(["b", "a", "a", "b", nil])
+            Test assertEqual(t fillNil(#{strategy: "mode"}) toArray, ["b", "a", "a", "b", "b"])
+            Test assertEqual(Series new([nil, nil]) fillNil(#{strategy: "mean"}) toArray, [nil, nil])
+        }
+        Test it("rejects unknown fill rules") {
+            Test assertRaises({ s fillNil(#{strategy: "avg"}) })
+            Test assertRaises({ s fillNil(#{method: "sideways"}) })
+            Test assertRaises({ s fillNil(#{strategy: "mean", method: "forward"}) })
+            Test assertRaises({ s fillNil(#{strategy: "mean", cols: ["x"]}) })
+            Test assertRaises({ Series new(["a", nil]) fillNil(#{strategy: "mean"}) })
+        }
+        Test it("finds the mode") {
+            Test assertEqual(Series new(["b", "a", "a", "b", nil]) mode, "b")
+            Test assertEqual(Series new([1, 2, 2]) mode, 2)
+            Test assertEqual(Series new([1, 2.0, 2]) mode, 2.0)
+            Test assertEqual(Series new([nil]) mode, nil)
+        }
         Test it("replaces values, including with nil") {
             z = Series new([0, 5, 0])
             Test assertEqual(z replace(0, nil) toArray, [nil, 5, nil])
@@ -429,6 +455,31 @@ Test describe("DataFrame") {
             Test assertEqual(df fillNil(#{a: 0}) col("a") toArray, [0, 1])
             Test assertEqual(df fillNil(#{a: 0}) col("b") toArray, [nil, "x"])
             Test assertEqual(df fillNil(7) col("b") toArray, [7, "x"])
+        }
+        Test it("fills by a strategy or a method, in every column or by group") {
+            df = DataFrame fromColumns(#{
+                product: ["w", "g", "w", "g", "w", nil],
+                price: [10, 20, nil, nil, 12, nil],
+                tag: ["a", nil, "a", "b", nil, "c"]
+            })
+            m = df fillNil(#{strategy: "mean"})
+            Test assertEqual(m col("price") toArray, [10, 20, 14, 14, 12, 14])
+            Test assertEqual(m col("tag") toArray, ["a", nil, "a", "b", nil, "c"])
+            Test assertEqual(df fillNil(#{strategy: "mode"}) col("tag") toArray, ["a", "a", "a", "b", "a", "c"])
+            g = df fillNil(#{strategy: "mean", by: "product"})
+            Test assertEqual(g col("price") toArray, [10, 20, 11, 20, 12, nil])
+            Test assertEqual(g col("product") toArray, ["w", "g", "w", "g", "w", nil])
+            f = df fillNil(#{method: "forward", by: "product"})
+            Test assertEqual(f col("tag") toArray, ["a", nil, "a", "b", "a", "c"])
+            Test assertEqual(f col("price") toArray, [10, 20, 10, 20, 12, nil])
+            b = df fillNil(#{method: "backward", cols: ["price"]})
+            Test assertEqual(b col("price") toArray, [10, 20, 12, 12, 12, nil])
+            Test assertEqual(b col("tag") toArray, ["a", nil, "a", "b", nil, "c"])
+            Test assertEqual(df mode, #{product: "w", price: 10, tag: "a"})
+            Test assertRaises({ df fillNil(#{strategy: "mean", cols: ["tag"]}) })
+            Test assertRaises({ df fillNil(#{strategy: "mean", by: "product", cols: ["product"]}) })
+            Test assertRaises({ df fillNil(#{method: "forward", limit: 1}) })
+            Test assertRaises({ df fillNil(#{strategy: "mean", by: "nope"}) })
         }
         Test it("drops rows with nil") {
             Test assertEqual(people dropNil rows, 4)

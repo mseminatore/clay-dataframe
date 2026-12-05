@@ -205,6 +205,20 @@ Every value equal to `old` replaced with `new`, in every column or in `#{cols: [
 Every `nil` replaced: with one value, or per column with a Dict of column to value (the other
 columns are left alone). A Dict from [`mean`](#summaries) fills each gap with its column's mean.
 
+`fillNil` also takes a rule, a Dict with a `strategy` or a `method`:
+
+| Option | Meaning |
+|--------|---------|
+| `strategy` | `"mean"`, `"median"` or `"mode"`: each column's gaps get that statistic of its own values |
+| `method` | `"forward"`: each gap takes the last value above it; `"backward"`: the next value below |
+| `cols` | the columns to fill. Default: the numeric columns for `mean` and `median`, every column otherwise |
+| `by` | a key column, or several: each group of rows with the same keys is filled from its own values only. The key columns themselves aren't filled |
+
+`mean` and `median` on a column that isn't numeric raise. A gap with nothing to fill it from (a
+group with no values, or a `nil` at the top for `forward`) stays `nil`. A column named `strategy`
+or `method` can't be filled by name with a Dict; use [`withColumn`](#withcolumnname-value) and
+the Series's `fillNil`.
+
 ### `dropNil(opts)`
 
 The rows without a `nil` in any column, or in any of `#{cols: [...]}`.
@@ -216,6 +230,18 @@ df = DataFrame fromColumns(#{a: [0, 1, nil], b: [nil, 2, 3]})
 df dropNil rows                                          // => 1
 (df dropNil(#{cols: ["a"]})) rows                        // => 2
 (df fillNil(df mean)) col("b") toArray                   // => [2.5, 2, 3]
+```
+
+```clay
+sales = DataFrame fromColumns(#{
+    store: ["a", "a", "b", "b", "b"],
+    price: [10, nil, 20, nil, 24],
+    open: ["yes", nil, "no", "no", nil]
+})
+(sales fillNil(#{strategy: "median"})) col("price") toArray          // => [10, 20, 20, 20, 24]
+(sales fillNil(#{strategy: "mean", by: "store"})) col("price") toArray  // => [10, 10, 20, 22, 24]
+(sales fillNil(#{strategy: "mode"})) col("open") toArray             // => [yes, no, no, no, no]
+(sales fillNil(#{method: "forward", by: "store"})) col("open") toArray   // => [yes, yes, no, no, no]
 ```
 
 ## Sorting
@@ -283,6 +309,7 @@ Splits the rows by the values of key columns: see [Groups](groups.md).
 | `sum`, `mean`, `median`, `min`, `max` | a Dict of column to value, over the numeric columns ([Series summaries](series.md#summaries)) |
 | `std(ddof)`, `var(ddof)` | the same; `ddof` 1 (default) for the sample's, 0 for the population's |
 | `count` | a Dict of column to the number of values that aren't `nil`, over every column |
+| `mode` | a Dict of column to its most frequent value, over every column |
 | `valueCounts(name)` | that column's [`valueCounts`](series.md#valuecounts) |
 | `describe` | a DataFrame: a `stat` column (`count`, `mean`, `std`, `min`, `25%`, `50%`, `75%`, `max`) and one column per numeric column |
 

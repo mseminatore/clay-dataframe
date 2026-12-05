@@ -202,13 +202,58 @@ DataFrame = Object clone {
         self _mapCols { |k, s| (which has(k)) ifTrue { s replace(old, new) } ifFalse { s } }
     }
 
-    // One value for every nil, or a Dict of column → value
+    // One value for every nil, a Dict of column → value, or a rule:
+    //   fillNil(#{strategy: "mean"})                 mean, median or mode of each column
+    //   fillNil(#{method: "forward"})                the last value above (backward: the next below)
+    //   fillNil(#{strategy: "median", by: "product", cols: ["price"]})
+    // by fills from the rows with the same key values; cols limits the columns
+    // (mean and median default to the numeric columns, the rest to all).
     fillNil(value) {
+        (Series _isFillRule(value)) ifTrue { return self _fillRule(value) }
         ((value != nil) && (value type == "Dict")) ifTrue {
             value keys each { |k| self col(k) }
             return self _mapCols { |k, s| (value has(k)) ifTrue { s fillNil(value get(k)) } ifFalse { s } }
         }
         self _mapCols { |k, s| s fillNil(value) }
+    }
+
+    _fillRule(rule) {
+        Series _checkFillRule(rule, ["strategy", "method", "cols", "by"], "DataFrame fillNil")
+        strategy = rule get("strategy")
+        method = rule get("method")
+        by = (rule has("by")) ifTrue { self _names(rule get("by")) } ifFalse { [] }
+        cols = nil
+        (rule has("cols")) ifTrue { cols = self _names(rule get("cols")) } ifFalse {
+            numeric = (strategy == "mean") || (strategy == "median")
+            cols = (numeric ifTrue { self _numericCols } ifFalse { _cols keys }) filter { |k| (by contains(k)) not }
+        }
+        cols each { |k|
+            (by contains(k)) ifTrue { raise("DataFrame fillNil: '" + k + "' is a by column and can't be filled") }
+        }
+        fill = self _colSet(cols)
+        (by size == 0) ifTrue {
+            return self _mapCols { |k, s| (fill has(k)) ifTrue { s _fillRule(strategy, method) } ifFalse { s } }
+        }
+        // each group's rows, in row order, filled on their own
+        groups = (DataFrameGroups _make(self, by, #{sort: false})) _groups
+        self _mapCols { |k, s|
+            (fill has(k)) ifTrue {
+                out = [] + s _values
+                groups each { |g|
+                    rows = g at(1)
+                    part = (Series _make(rows map { |i| out at(i) }, k, s dtype)) _fillRule(strategy, method)
+                    rows size times { |j| out setAt(rows at(j), part _values at(j)) }
+                }
+                Series _make(out, k)
+            } ifFalse { s }
+        }
+    }
+
+    // The most frequent value of every column (nil for one with no values)
+    mode() {
+        d = Dict clone
+        _cols each { |k, s| d set(k, s mode) }
+        d
     }
 
     // Drops the rows with a nil in any of opts' cols (default: all columns)

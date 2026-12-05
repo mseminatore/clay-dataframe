@@ -318,8 +318,62 @@ Series = Object clone {
     isNil() { Series _make(_values map { |v| v == nil }, _name, "bool") }
     notNil() { Series _make(_values map { |v| v != nil }, _name, "bool") }
 
+    // fillNil(value), or a rule:
+    //   fillNil(#{strategy: "mean"})        mean, median or mode of the values
+    //   fillNil(#{method: "forward"})       the last value before (backward: the next after)
     fillNil(value) {
+        (Series _isFillRule(value)) ifTrue {
+            Series _checkFillRule(value, ["strategy", "method"], "Series fillNil")
+            return self _fillRule(value get("strategy"), value get("method"))
+        }
         Series _make(_values map { |v| (v == nil) ifTrue { value } ifFalse { v } }, _name)
+    }
+
+    // A Dict with a strategy or method key is a rule, not a value to fill with
+    _isFillRule(v) {
+        (v != nil) && (v type == "Dict") && ((v has("strategy")) || (v has("method")))
+    }
+
+    _checkFillRule(rule, allowed, who) {
+        rule keys each { |k|
+            (allowed contains(k)) ifFalse {
+                raise(who + ": unknown option '" + k + "' (" + (allowed join(", ")) + ")")
+            }
+        }
+        ((rule has("strategy")) && (rule has("method"))) ifTrue {
+            raise(who + ": give a strategy or a method, not both")
+        }
+        st = rule get("strategy")
+        ((st != nil) && ((["mean", "median", "mode"] contains(st)) not)) ifTrue {
+            raise(who + ": unknown strategy '" + st toString + "' (mean, median or mode)")
+        }
+        m = rule get("method")
+        ((m != nil) && ((["forward", "backward"] contains(m)) not)) ifTrue {
+            raise(who + ": unknown method '" + m toString + "' (forward or backward)")
+        }
+    }
+
+    // Fills by strategy (mean, median, mode) or method (forward, backward)
+    _fillRule(strategy, method) {
+        (method != nil) ifTrue {
+            out = [] + _values
+            n = out size
+            last = nil
+            n times { |j|
+                i = (method == "forward") ifTrue { j } ifFalse { n - 1 - j }
+                v = out at(i)
+                (v == nil) ifTrue { out setAt(i, last) } ifFalse { last = v }
+            }
+            return Series _make(out, _name)
+        }
+        ((strategy != "mode") && (self isNumeric not) && (self count > 0)) ifTrue {
+            raise("Series fillNil: strategy " + strategy + " needs numbers, '" + _name toString + "' is " + _dtype)
+        }
+        fill = nil
+        (strategy == "mean") ifTrue { fill = self mean }
+        (strategy == "median") ifTrue { fill = self median }
+        (strategy == "mode") ifTrue { fill = self mode }
+        self fillNil(fill)
     }
 
     dropNil() { Series _make(_values filter { |v| v != nil }, _name, _dtype) }
@@ -523,6 +577,31 @@ Series = Object clone {
     }
 
     median() { self quantile(0.5) }
+
+    // The most frequent value (ties: the first to appear); nil if there are none
+    mode() {
+        counts = Dict clone
+        firsts = []
+        _values each { |v|
+            (v != nil) ifTrue {
+                k = Series _key(v)
+                (counts has(k)) ifTrue { counts set(k, counts get(k) + 1) } ifFalse {
+                    counts set(k, 1)
+                    firsts append(v)
+                }
+            }
+        }
+        best = nil
+        bestCount = 0
+        firsts each { |v|
+            c = counts get(Series _key(v))
+            (c > bestCount) ifTrue {
+                best = v
+                bestCount = c
+            }
+        }
+        best
+    }
 
     // ---- text ----
 

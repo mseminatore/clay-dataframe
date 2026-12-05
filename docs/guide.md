@@ -90,26 +90,16 @@ orders col("rush") toArray    // => [false, true, false, false, true, false, fal
 ```
 
 A missing price can be filled from the other orders of the same product, since every widget
-costs the same. Build a lookup of each product's price with `groupBy`, then fill the gaps:
+costs the same. `fillNil` with `by` fills each product's gaps from that product's own rows:
 
 ```clay continue
-prices = orders groupBy("product") max
-prices println
-```
-
-```text
-   product  order  qty  price
-0  gadget    1008    3   24.5
-1  gizmo     1007    2   14.0
-2  widget    1005    5   9.99
-```
-
-```clay continue
-priceOf = Dict clone
-prices each { |row, i| priceOf set(row get("product"), row get("price")) }
-orders = orders withColumn("price", { |r| r get("price") ?? (priceOf get(r get("product"))) })
+orders = orders fillNil(#{strategy: "median", by: "product", cols: ["price"]})
 orders col("price") nilCount  // => 0
+orders row(6) get("price")    // => 14
 ```
+
+Without `by`, the median of every price would have been used. `#{method: "forward"}` instead
+copies the value from the row above, which suits readings taken over time.
 
 The missing quantities can't be recovered, so drop those orders:
 

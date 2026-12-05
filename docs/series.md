@@ -208,6 +208,8 @@ Masks select rows with [`DataFrame where`](dataframe.md#wheremask), and their `s
 | `count` | the number of values that aren't `nil` |
 | `nilCount` | the number that are |
 | `fillNil(value)` | `nil`s replaced with `value` |
+| `fillNil(#{strategy: s})` | `nil`s replaced with the `mean`, `median` or `mode` of the other values (`mean` and `median` need a numeric Series); all `nil` stays all `nil` |
+| `fillNil(#{method: m})` | `"forward"`: each `nil` takes the last value before it; `"backward"`: the next value after it. A `nil` with no such value stays `nil` |
 | `dropNil` | the Series without its `nil`s (shorter) |
 | `replace(old, new)` | every value equal to `old` replaced with `new`; `replace(0, nil)` marks zeros as missing, `replace(nil, x)` is `fillNil(x)` |
 
@@ -215,6 +217,9 @@ Masks select rows with [`DataFrame where`](dataframe.md#wheremask), and their `s
 s = Series new([1, nil, 3, 0])
 s nilCount                         // => 1
 s fillNil(0) toArray               // => [1, 0, 3, 0]
+s fillNil(#{strategy: "median"}) toArray   // => [1, 1, 3, 0]
+s fillNil(#{method: "forward"}) toArray    // => [1, 1, 3, 0]
+s fillNil(#{method: "backward"}) toArray   // => [1, 3, 3, 0]
 s dropNil toArray                  // => [1, 3, 0]
 s replace(0, nil) toArray          // => [1, nil, 3, nil]
 ```
@@ -291,7 +296,7 @@ s shift(-1, 0) toArray     // => [4, nil, 16, 0]
 ## Summaries
 
 All skip `nil`. Booleans count as 1 and 0, so `(s > 5) sum` counts the matches. A non-number
-(other than a boolean) raises, except in `count`, `min` and `max`.
+(other than a boolean) raises, except in `count`, `min`, `max` and `mode`.
 
 | Method | Gives |
 |--------|-------|
@@ -302,6 +307,7 @@ All skip `nil`. Booleans count as 1 and 0, so `(s > 5) sum` counts the matches. 
 | `var(ddof)` | the variance; `ddof` 1 (the default) divides by `n - 1` (the sample's), 0 by `n` (the population's); `nil` with too few values |
 | `std(ddof)` | the square root of `var(ddof)` |
 | `min`, `max` | the smallest and largest value; Strings compare byte by byte; `nil` when there are none |
+| `mode` | the most frequent value, of any type; on a tie, the one that appears first; `nil` when there are none |
 
 ```clay
 s = Series new([4, nil, 1, 3, 2])
@@ -313,6 +319,7 @@ s var                      // => 1.6666666
 s std(0)                   // => 1.118034
 ((s > 1) sum)              // => 3
 Series new(["pear", "fig"]) min   // => fig
+Series new(["b", "a", "a", "b"]) mode   // => b
 ```
 
 ## Printing

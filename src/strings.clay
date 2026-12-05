@@ -44,32 +44,10 @@ SeriesStrings = Object clone {
 
     lower() { self _map("lower", "string") { |v| v lower } }
     upper() { self _map("upper", "string") { |v| v upper } }
-    // the first character in upper case, the rest unchanged
-    capitalize() {
-        self _map("capitalize", "string") { |v|
-            (v length == 0) ifTrue { v } ifFalse { (v slice(0, 1)) upper + v slice(1) }
-        }
-    }
+    capitalize() { self _map("capitalize", "string") { |v| v capitalize } }
     trim() { self _map("trim", "string") { |v| v trim } }
-    // (built from Clay 0.3.16's String methods, which lack trimLeft and
-    // trimRight, capitalize, isEmpty and count)
-    trimLeft() {
-        self _map("trimLeft", "string") { |v|
-            n = v length
-            i = 0
-            { (i < n) && (SeriesStrings _isSpace(v at(i))) } whileTrue { i = i + 1 }
-            v slice(i, n)
-        }
-    }
-    trimRight() {
-        self _map("trimRight", "string") { |v|
-            n = v length
-            { (n > 0) && (SeriesStrings _isSpace(v at(n - 1))) } whileTrue { n = n - 1 }
-            v slice(0, n)
-        }
-    }
-
-    _isSpace(c) { (c == " ") || (c == "\t") || (c == "\n") || (c == "\r") }
+    trimLeft() { self _map("trimLeft", "string") { |v| v trimLeft } }
+    trimRight() { self _map("trimRight", "string") { |v| v trimRight } }
     replace(old, new) { self _map("replace", "string") { |v| v replace(old, new) } }
     padLeft(n, ch = " ") { self _map("padLeft", "string") { |v| v padLeft(n, ch) } }
     padRight(n, ch = " ") { self _map("padRight", "string") { |v| v padRight(n, ch) } }
@@ -104,17 +82,7 @@ SeriesStrings = Object clone {
         ((sub == nil) || (sub type != "String") || (sub length == 0)) ifTrue {
             raise("Series str count: expected a non-empty String to count")
         }
-        self _map("count", "int") { |v|
-            n = 0
-            rest = v
-            at = rest indexOf(sub)
-            { (at != nil) && (at >= 0) } whileTrue {
-                n = n + 1
-                rest = rest slice(at + sub length)
-                at = rest indexOf(sub)
-            }
-            n
-        }
+        self _map("count", "int") { |v| v count(sub) }
     }
 
     // ---- masks ----
@@ -124,7 +92,7 @@ SeriesStrings = Object clone {
     endsWith(suffix) { self _mask("endsWith") { |v| v endsWith(suffix) } }
     // the regular expression matches somewhere in the value (^ and $ anchor it)
     matches(pattern) { self _mask("matches") { |v| v test(pattern) } }
-    isEmpty() { self _mask("isEmpty") { |v| v length == 0 } }
+    isEmpty() { self _mask("isEmpty") { |v| v isEmpty } }
 
     // ---- parts ----
 

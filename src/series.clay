@@ -12,8 +12,7 @@
 // values) or "nil" (empty, or nothing but nil).
 //
 // Compare elementwise with < > <= >= (or gt ge lt le), and with eq / ne:
-// == compares two Series whole (same values), as a condition needs. The
-// operators need Clay 0.3.16, whose VM keeps an operator's result as it is.
+// == compares two Series whole (same values), as a condition needs.
 
 Series = Object clone {
     _values = nil

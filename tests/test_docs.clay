@@ -145,15 +145,6 @@ DocTest = Object clone {
     }
 }
 
-// String trimRight is not built in: trailing spaces (and the \r of a
-// Windows checkout's line ends) only
-String setMethod("trimRight", {
-    s = self
-    n = s length
-    { (n > 0) && (((s at(n - 1)) == " ") || ((s at(n - 1)) == "\r")) } whileTrue { n = n - 1 }
-    s slice(0, n)
-})
-
 root = DocTest root
 Test describe("README") { DocTest file(root + "/README.md") }
 (File listDir(root + "/docs")) each { |f|

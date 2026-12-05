@@ -2,7 +2,7 @@
 
 Tables of named, typed columns for [Clay](https://github.com/mseminatore/clay): load them from
 CSV or SQLite, then select, filter, sort, group, join, clean and summarize them, like a small
-pandas. Needs Clay 0.3.16 or later.
+pandas. Needs Clay 0.3.17 or later.
 
 ```clay
 import("dataframe")

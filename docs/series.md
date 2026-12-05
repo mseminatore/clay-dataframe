@@ -172,8 +172,7 @@ s = Series new([5, 1, nil, 9])
 (Series new(["pear", "fig"]) < "g") toArray   // => [false, true]
 ```
 
-The comparison operators need Clay 0.3.16 or later. Equality is `eq` / `ne` because `==` compares
-whole Series.
+Equality is `eq` / `ne` because `==` compares whole Series.
 
 ### `&`, `|`, `!`
 

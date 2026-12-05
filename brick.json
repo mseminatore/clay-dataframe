@@ -1,6 +1,6 @@
 {
   "name": "dataframe",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "clay": ">=0.3.16",
   "description": "Dataframes for Clay: tables of named, typed columns to select, filter, sort and summarize, like a small pandas",
   "main": "src/main.clay",

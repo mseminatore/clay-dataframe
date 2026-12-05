@@ -207,6 +207,21 @@ Test describe("Series") {
             Test assertEqual(t fillNil(#{strategy: "mode"}) toArray, ["b", "a", "a", "b", "b"])
             Test assertEqual(Series new([nil, nil]) fillNil(#{strategy: "mean"}) toArray, [nil, nil])
         }
+        Test it("interpolates on a line and limits fills") {
+            v = Series new([nil, 1, nil, nil, 4, nil, nil, nil, nil, 9, nil])
+            Test assertEqual(v interpolate toArray, [nil, 1, 2, 3, 4, 5, 6, 7, 8, 9, nil])
+            Test assertEqual(v fillNil(#{method: "linear"}) toArray, [nil, 1, 2, 3, 4, 5, 6, 7, 8, 9, nil])
+            Test assertEqual(v interpolate(#{limit: 2}) toArray, [nil, 1, 2, 3, 4, 5, 6, nil, nil, 9, nil])
+            Test assertEqual(v fillNil(#{method: "forward", limit: 1}) toArray, [nil, 1, 1, nil, 4, 4, nil, nil, nil, 9, 9])
+            Test assertEqual(v fillNil(#{method: "backward", limit: 2}) toArray, [1, 1, 4, 4, 4, nil, nil, 9, 9, 9, nil])
+            Test assertEqual(Series new([1, nil, 2]) interpolate toArray, [1, 1.5, 2])
+            Test assertEqual(Series new([1, nil, 2]) interpolate dtype, "float")
+            Test assertEqual(Series new([nil, nil]) interpolate toArray, [nil, nil])
+            Test assertRaises({ Series new(["a", nil, "b"]) interpolate })
+            Test assertRaises({ v fillNil(#{strategy: "mean", limit: 1}) })
+            Test assertRaises({ v interpolate(#{limit: 0}) })
+            Test assertRaises({ v interpolate(#{limit: 1.5}) })
+        }
         Test it("rejects unknown fill rules") {
             Test assertRaises({ s fillNil(#{strategy: "avg"}) })
             Test assertRaises({ s fillNil(#{method: "sideways"}) })
@@ -230,6 +245,65 @@ Test describe("Series") {
         }
     }
 
+    Test describe("strings") {
+        s = Series new(["  Ada Lovelace", "alan turing ", nil, "Grace-Hopper"], "who")
+        Test it("changes each string, keeping nil") {
+            Test assertEqual(s str trim toArray, ["Ada Lovelace", "alan turing", nil, "Grace-Hopper"])
+            Test assertEqual(s str lower toArray, ["  ada lovelace", "alan turing ", nil, "grace-hopper"])
+            Test assertEqual(s str upper toArray at(3), "GRACE-HOPPER")
+            Test assertEqual(s str replace("-", " ") toArray at(3), "Grace Hopper")
+            Test assertEqual(s str padLeft(14, ".") toArray at(1), "..alan turing ")
+            Test assertEqual(s str padRight(14) toArray at(3), "Grace-Hopper  ")
+            Test assertEqual(s str lower name, "who")
+            Test assertEqual(s str lower dtype, "string")
+            Test assertEqual(Series new([nil]) str lower dtype, "string")
+        }
+        Test it("trims either end and capitalizes") {
+            t = Series new([" \t a b \n", "", nil, "x"])
+            Test assertEqual(t str trimLeft toArray, ["a b \n", "", nil, "x"])
+            Test assertEqual(t str trimRight toArray, [" \t a b", "", nil, "x"])
+            Test assertEqual(t str capitalize toArray, [" \t a b \n", "", nil, "X"])
+        }
+        Test it("slices with negative positions") {
+            Test assertEqual(s str slice(0, 3) toArray, ["  A", "ala", nil, "Gra"])
+            Test assertEqual(s str slice(-6) toArray, ["velace", "uring ", nil, "Hopper"])
+            Test assertEqual(s str slice(2, -2) toArray, ["Ada Lovela", "an turin", nil, "ace-Hopp"])
+            Test assertEqual(s str slice(20) toArray, ["", "", nil, ""])
+            Test assertEqual(s str slice(-50, 1) toArray, [" ", "a", nil, "G"])
+        }
+        Test it("measures and counts") {
+            Test assertEqual(s str length toArray, [14, 12, nil, 12])
+            Test assertEqual(s str length dtype, "int")
+            Test assertEqual(Series new(["aaaa", "banana", ""]) str count("aa") toArray, [2, 0, 0])
+            Test assertRaises({ s str count("") })
+        }
+        Test it("gives masks, nil as false") {
+            Test assertEqual(s str contains("an") toArray, [false, true, false, false])
+            Test assertEqual(s str startsWith("al") toArray, [false, true, false, false])
+            Test assertEqual(s str endsWith("per") toArray, [false, false, false, true])
+            Test assertEqual(s str matches("^[A-Z]") toArray, [false, false, false, true])
+            Test assertEqual(Series new(["", "a", nil]) str isEmpty toArray, [true, false, false])
+            Test assertEqual(s str contains("a") dtype, "bool")
+        }
+        Test it("extracts, splits, picks and joins parts") {
+            Test assertEqual(s str extract("[A-Z][a-z]+") toArray, ["Ada", nil, nil, "Grace"])
+            parts = s str trim str split(" ")
+            Test assertEqual(parts dtype, "object")
+            Test assertEqual(parts toArray at(1), ["alan", "turing"])
+            Test assertEqual(parts str get(0) toArray, ["Ada", "alan", nil, "Grace-Hopper"])
+            Test assertEqual(parts str get(-1) toArray, ["Lovelace", "turing", nil, "Grace-Hopper"])
+            Test assertEqual(parts str get(1) toArray, ["Lovelace", "turing", nil, nil])
+            Test assertEqual(parts str join("_") toArray, ["Ada_Lovelace", "alan_turing", nil, "Grace-Hopper"])
+            Test assertEqual(s str get(2) toArray, ["A", "a", nil, "a"])
+        }
+        Test it("refuses values that aren't strings") {
+            Test assertRaises({ Series new([1, 2]) str lower })
+            Test assertRaises({ Series new([1, 2]) str contains("1") })
+            Test assertRaises({ Series new([1, 2]) str get(0) })
+            Test assertRaises({ s str join(",") })
+            Test assertEqual(Series new([1, 2]) cast("string") str length toArray, [1, 1])
+        }
+    }
     Test describe("casting") {
         Test it("converts between types") {
             Test assertEqual(Series new(["1", " 2 ", nil]) cast("int") toArray, [1, 2, nil])
@@ -478,8 +552,17 @@ Test describe("DataFrame") {
             Test assertEqual(df mode, #{product: "w", price: 10, tag: "a"})
             Test assertRaises({ df fillNil(#{strategy: "mean", cols: ["tag"]}) })
             Test assertRaises({ df fillNil(#{strategy: "mean", by: "product", cols: ["product"]}) })
-            Test assertRaises({ df fillNil(#{method: "forward", limit: 1}) })
+            Test assertRaises({ df fillNil(#{method: "forward", upTo: 1}) })
             Test assertRaises({ df fillNil(#{strategy: "mean", by: "nope"}) })
+        }
+        Test it("interpolates numeric columns, within groups with by") {
+            df = DataFrame fromColumns(#{g: ["a", "a", "b", "b"], v: [1, nil, nil, 10], t: ["x", nil, nil, "y"]})
+            Test assertEqual(df interpolate col("v") toArray, [1, 4, 7, 10])
+            Test assertEqual(df interpolate col("t") toArray, ["x", nil, nil, "y"])
+            Test assertEqual(df interpolate(#{by: "g"}) col("v") toArray, [1, nil, nil, 10])
+            Test assertEqual(df interpolate(#{limit: 1}) col("v") toArray, [1, 4, nil, 10])
+            Test assertEqual(df fillNil(#{method: "forward", limit: 1}) col("t") toArray, ["x", "x", nil, "y"])
+            Test assertRaises({ df interpolate(#{cols: ["t"]}) })
         }
         Test it("drops rows with nil") {
             Test assertEqual(people dropNil rows, 4)

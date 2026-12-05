@@ -36,8 +36,11 @@ df groupBy("team") size println
 - **Selecting and filtering.** `col`, `select`, `drop`, `head`, `slice`, and `where` with masks
   built from comparisons: `df where((df col("age") > 40) & (df col("team") eq("a")))`.
   [Rows](docs/dataframe.md#rows)
-- **Cleaning.** `replace(0, nil)`, `fillNil`, `dropNil`, `cast`, `rename`, and `withColumn` from a
-  Series, an Array, a value or a block. [Missing values](docs/dataframe.md#missing-values)
+- **Cleaning.** `replace(0, nil)`, `fillNil` (with a value, the mean, median or mode, forward or
+  backward, or `interpolate`, within groups too), `dropNil`, `cast`, `rename`, and `withColumn`
+  from a Series, an Array, a value or a block. [Missing values](docs/dataframe.md#missing-values)
+- **Strings.** `s str lower`, `trim`, `replace`, `slice`, `contains`, `matches`, `extract`,
+  `split` and more, for every value of a column at once. [Strings](docs/series.md#strings)
 - **Arithmetic and statistics.** Column arithmetic, `sum`, `mean`, `median`, `quantile`, `std`,
   `describe`, `valueCounts`, `cumsum`, `diff`, `shift`. [Series](docs/series.md#summaries)
 - **Sorting, grouping, joining.** Multi-column stable `sort`; `groupBy` with `size`, `mean`, `agg`

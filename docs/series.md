@@ -18,6 +18,7 @@ what the expression gives, as `println` would print it.
 - [Comparisons and masks](#comparisons-and-masks)
 - [Missing values](#missing-values)
 - [Transforming](#transforming)
+- [Strings](#strings)
 - [Order and counting](#order-and-counting)
 - [Running values](#running-values)
 - [Summaries](#summaries)
@@ -209,7 +210,8 @@ Masks select rows with [`DataFrame where`](dataframe.md#wheremask), and their `s
 | `nilCount` | the number that are |
 | `fillNil(value)` | `nil`s replaced with `value` |
 | `fillNil(#{strategy: s})` | `nil`s replaced with the `mean`, `median` or `mode` of the other values (`mean` and `median` need a numeric Series); all `nil` stays all `nil` |
-| `fillNil(#{method: m})` | `"forward"`: each `nil` takes the last value before it; `"backward"`: the next value after it. A `nil` with no such value stays `nil` |
+| `fillNil(#{method: m})` | `"forward"`: each `nil` takes the last value before it; `"backward"`: the next value after it; `"linear"`: the point on a straight line between the values before and after (numbers only). A `nil` with no such value stays `nil`. `limit: n` fills at most `n` `nil`s in a row |
+| `interpolate(opts)` | `fillNil(#{method: "linear"})`, with `opts`' `limit` |
 | `dropNil` | the Series without its `nil`s (shorter) |
 | `replace(old, new)` | every value equal to `old` replaced with `new`; `replace(0, nil)` marks zeros as missing, `replace(nil, x)` is `fillNil(x)` |
 
@@ -220,6 +222,8 @@ s fillNil(0) toArray               // => [1, 0, 3, 0]
 s fillNil(#{strategy: "median"}) toArray   // => [1, 1, 3, 0]
 s fillNil(#{method: "forward"}) toArray    // => [1, 1, 3, 0]
 s fillNil(#{method: "backward"}) toArray   // => [1, 3, 3, 0]
+s interpolate toArray                      // => [1, 2, 3, 0]
+Series new([0, nil, nil, nil, 8]) interpolate(#{limit: 2}) toArray   // => [0, 2, 4, nil, 8]
 s dropNil toArray                  // => [1, 3, 0]
 s replace(0, nil) toArray          // => [1, nil, 3, nil]
 ```
@@ -236,6 +240,49 @@ s = Series new([1, nil, 3])
 (s map { |v| v * 10 }) toArray     // => [10, nil, 30]
 (s map { |v| "n" + v toString }) dtype   // => string
 ```
+
+## Strings
+
+`s str` gives a Series's string methods, the way pandas' `.str` does: `s str lower` is each value
+in lower case. A `nil` stays `nil`, and in a mask counts as `false`. Any other value that isn't a
+String raises: `cast("string")` first. Each method gives a new Series with the same name.
+
+| Method | Gives |
+|--------|-------|
+| `lower`, `upper`, `capitalize` | the strings in lower case, upper case, or with the first character in upper case |
+| `trim`, `trimLeft`, `trimRight` | the strings without spaces, tabs and line ends at both ends, the start or the end |
+| `replace(old, new)` | every `old` inside each string replaced with `new` |
+| `padLeft(n, ch)`, `padRight(n, ch)` | the strings made `n` characters long with `ch` (default a space) before or after |
+| `slice(start, end)` | the characters from `start` up to `end` (not included); negative positions count from the end, `end` left out runs to the end |
+| `extract(pattern)` | the part that matches the regular expression, `nil` where none does |
+| `length` | an int Series of the lengths |
+| `count(sub)` | an int Series: how often `sub` appears, not overlapping |
+| `contains(sub)`, `startsWith(s)`, `endsWith(s)` | a mask |
+| `matches(pattern)` | a mask: the regular expression matches somewhere (anchor with `^` and `$`) |
+| `isEmpty` | a mask of the empty strings |
+| `split(sep)` | a Series of Arrays, the parts of each string (dtype `object`) |
+| `get(i)` | item `i` of each value: a character of a string, or an element of an Array from `split`; negative counts from the end; `nil` out of range |
+| `join(sep)` | each Array of strings joined with `sep` between |
+
+```clay
+names = Series new(["  Ada Lovelace", "alan turing", nil], "who")
+names str trim str length toArray            // => [12, 11, nil]
+(names str contains("an")) toArray           // => [false, true, false]
+(names str trim str split(" ")) str get(-1) toArray   // => [Lovelace, turing, nil]
+names str extract("[A-Z][a-z]+") toArray      // => [Ada, nil, nil]
+names str slice(-6) toArray                  // => [velace, turing, nil]
+```
+
+Masks from `str` select rows like any other:
+
+```clay
+df = DataFrame fromColumns(#{code: ["UK-01", "US-17", "UK-22"], qty: [3, 5, 2]})
+(df where(df col("code") str startsWith("UK"))) col("qty") sum   // => 5
+(df withColumn("country", df col("code") str slice(0, 2))) col("country") toArray   // => [UK, US, UK]
+```
+
+To join strings to other strings, `+` works on a Series of strings as it does on numbers:
+`df col("first") + " " + df col("last")`.
 
 ## Order and counting
 

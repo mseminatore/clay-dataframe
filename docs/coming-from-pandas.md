@@ -40,9 +40,17 @@ In the Clay column, `df` is a DataFrame and `s` a Series, as in the pandas one.
 | `df.apply(f, axis=1)` | `df withColumn("c", { \|row\| ... })` |
 | `s.map(f)`, `s.apply(f)` | `s map { \|v\| ... }` |
 | `s.astype(float)` | `s cast("float")` |
+| `s.str.lower()`, `s.str.strip()`, `s.str.len()` | `s str lower`, `s str trim`, `s str length` |
+| `s.str.contains("x", regex=False)`, `s.str.startswith("x")` | `s str contains("x")`, `s str startsWith("x")` |
+| `s.str.contains(r"^\d+$")` | `s str matches("^[0-9]+$")` |
+| `s.str.extract(r"(\d+)")[0]` | `s str extract("[0-9]+")` (the whole match: no groups) |
+| `s.str.split("-").str[0]`, `s.str[:3]` | `s str split("-") str get(0)`, `s str slice(0, 3)` |
+| `s.str.zfill(5)` | `s str padLeft(5, "0")` |
 | `df.isna().sum()` | `df info`, or `s nilCount` per column |
 | `df.fillna(0)`, `df.fillna(df.mean())` | `df fillNil(0)`, `df fillNil(df mean)` or `df fillNil(#{strategy: "mean"})` |
 | `df.ffill()`, `df.bfill()` | `df fillNil(#{method: "forward"})`, `df fillNil(#{method: "backward"})` |
+| `df.ffill(limit=2)` | `df fillNil(#{method: "forward", limit: 2})` |
+| `df.interpolate()` | `df interpolate` (gaps after the last value stay `nil`) |
 | `df["x"].fillna(df.groupby("g")["x"].transform("median"))` | `df fillNil(#{strategy: "median", by: "g", cols: ["x"]})` |
 | `df.mode().iloc[0]` | `df mode` (ties: first to appear, not smallest) |
 | `df.dropna()`, `df.dropna(subset=["a"])` | `df dropNil`, `df dropNil(#{cols: ["a"]})` |

@@ -210,14 +210,28 @@ columns are left alone). A Dict from [`mean`](#summaries) fills each gap with it
 | Option | Meaning |
 |--------|---------|
 | `strategy` | `"mean"`, `"median"` or `"mode"`: each column's gaps get that statistic of its own values |
-| `method` | `"forward"`: each gap takes the last value above it; `"backward"`: the next value below |
-| `cols` | the columns to fill. Default: the numeric columns for `mean` and `median`, every column otherwise |
+| `method` | `"forward"`: each gap takes the last value above it; `"backward"`: the next value below; `"linear"`: the point on a straight line between the values above and below, by row position |
+| `limit` | with a method: at most this many `nil`s in a row are filled, the rest of a longer run stay `nil` |
+| `cols` | the columns to fill. Default: the numeric columns for `mean`, `median` and `linear`, every column otherwise |
 | `by` | a key column, or several: each group of rows with the same keys is filled from its own values only. The key columns themselves aren't filled |
 
-`mean` and `median` on a column that isn't numeric raise. A gap with nothing to fill it from (a
-group with no values, or a `nil` at the top for `forward`) stays `nil`. A column named `strategy`
+`mean`, `median` and `linear` on a column that isn't numeric raise. A gap with nothing to fill it
+from (a group with no values, a `nil` at the top for `forward`, or one not between two values for
+`linear`) stays `nil`. A column named `strategy`
 or `method` can't be filled by name with a Dict; use [`withColumn`](#withcolumnname-value) and
 the Series's `fillNil`.
+
+### `interpolate(opts)`
+
+`fillNil(#{method: "linear"})`, with any of the options `limit`, `cols` and `by`. pandas also
+fills the `nil`s after the last value; here they stay `nil`, as do those before the first.
+
+```clay
+temps = DataFrame fromColumns(#{hour: [0, 1, 2, 3, 4, 5], temp: [10, nil, nil, 16, nil, nil]})
+temps interpolate col("temp") toArray                      // => [10, 12, 14, 16, nil, nil]
+(temps interpolate(#{limit: 1})) col("temp") toArray       // => [10, 12, nil, 16, nil, nil]
+(temps fillNil(#{method: "forward", limit: 1})) col("temp") toArray   // => [10, 10, nil, 16, 16, nil]
+```
 
 ### `dropNil(opts)`
 

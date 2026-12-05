@@ -1,0 +1,166 @@
+// SeriesStrings: string methods applied to every value of a Series, as
+// Series str gives them (pandas' .str).
+//
+//   s str lower                       each value in lower case
+//   s str contains("ab")              a mask: which values contain "ab"
+//   s str split("-") str get(0)       the first part of each
+//
+// A nil value stays nil (in a mask: false). Any other value that isn't a
+// String raises: cast("string") first. get also takes Arrays, so it can
+// pick a part of what split gives.
+
+SeriesStrings = Object clone {
+    _s = nil
+
+    _make(series) {
+        o = SeriesStrings clone
+        o _s = series
+        o
+    }
+
+    _check(what, v) {
+        ((v != nil) && (v type != "String")) ifTrue {
+            raise("Series str " + what + ": '" + (_s name) toString + "' holds " + Series kindOf(v) +
+                  " values, not strings (cast(\"string\") first)")
+        }
+    }
+
+    // block(string) for each value, nil staying nil; dt: the result's dtype
+    // (nil: worked out from the results)
+    _map(what, dt, block) {
+        vals = _s _values
+        vals each { |v| self _check(what, v) }
+        Series _make(vals map { |v| (v == nil) ifTrue { nil } ifFalse { block(v) } }, _s name, dt)
+    }
+
+    // block(string) is true or false; nil gives false
+    _mask(what, block) {
+        vals = _s _values
+        vals each { |v| self _check(what, v) }
+        Series _make(vals map { |v| (v == nil) ifTrue { false } ifFalse { block(v) == true } }, _s name, "bool")
+    }
+
+    // ---- new strings ----
+
+    lower() { self _map("lower", "string") { |v| v lower } }
+    upper() { self _map("upper", "string") { |v| v upper } }
+    // the first character in upper case, the rest unchanged
+    capitalize() {
+        self _map("capitalize", "string") { |v|
+            (v length == 0) ifTrue { v } ifFalse { (v slice(0, 1)) upper + v slice(1) }
+        }
+    }
+    trim() { self _map("trim", "string") { |v| v trim } }
+    // (built from Clay 0.3.16's String methods, which lack trimLeft and
+    // trimRight, capitalize, isEmpty and count)
+    trimLeft() {
+        self _map("trimLeft", "string") { |v|
+            n = v length
+            i = 0
+            { (i < n) && (SeriesStrings _isSpace(v at(i))) } whileTrue { i = i + 1 }
+            v slice(i, n)
+        }
+    }
+    trimRight() {
+        self _map("trimRight", "string") { |v|
+            n = v length
+            { (n > 0) && (SeriesStrings _isSpace(v at(n - 1))) } whileTrue { n = n - 1 }
+            v slice(0, n)
+        }
+    }
+
+    _isSpace(c) { (c == " ") || (c == "\t") || (c == "\n") || (c == "\r") }
+    replace(old, new) { self _map("replace", "string") { |v| v replace(old, new) } }
+    padLeft(n, ch = " ") { self _map("padLeft", "string") { |v| v padLeft(n, ch) } }
+    padRight(n, ch = " ") { self _map("padRight", "string") { |v| v padRight(n, ch) } }
+
+    // Characters start to end (not included); negative counts from the end,
+    // end nil runs to the end, and positions past either end are clamped
+    slice(start, end = nil) {
+        self _map("slice", "string") { |v|
+            n = v length
+            a = SeriesStrings _clamp(start, n)
+            b = (end == nil) ifTrue { n } ifFalse { SeriesStrings _clamp(end, n) }
+            (a >= b) ifTrue { "" } ifFalse { v slice(a, b) }
+        }
+    }
+
+    _clamp(i, n) {
+        j = (i < 0) ifTrue { i + n } ifFalse { i }
+        (j < 0) ifTrue { return 0 }
+        (j > n) ifTrue { return n }
+        j
+    }
+
+    // The part of each value that matches the regular expression; nil where
+    // none does
+    extract(pattern) { self _map("extract", "string") { |v| v match(pattern) } }
+
+    // ---- numbers ----
+
+    length() { self _map("length", "int") { |v| v length } }
+    // non-overlapping occurrences of sub
+    count(sub) {
+        ((sub == nil) || (sub type != "String") || (sub length == 0)) ifTrue {
+            raise("Series str count: expected a non-empty String to count")
+        }
+        self _map("count", "int") { |v|
+            n = 0
+            rest = v
+            at = rest indexOf(sub)
+            { (at != nil) && (at >= 0) } whileTrue {
+                n = n + 1
+                rest = rest slice(at + sub length)
+                at = rest indexOf(sub)
+            }
+            n
+        }
+    }
+
+    // ---- masks ----
+
+    contains(sub) { self _mask("contains") { |v| v contains(sub) } }
+    startsWith(prefix) { self _mask("startsWith") { |v| v startsWith(prefix) } }
+    endsWith(suffix) { self _mask("endsWith") { |v| v endsWith(suffix) } }
+    // the regular expression matches somewhere in the value (^ and $ anchor it)
+    matches(pattern) { self _mask("matches") { |v| v test(pattern) } }
+    isEmpty() { self _mask("isEmpty") { |v| v length == 0 } }
+
+    // ---- parts ----
+
+    // An Array of the parts of each value (dtype object)
+    split(sep) { self _map("split", "object") { |v| v split(sep) } }
+
+    // Item i of each value: a character of a String, an element of an
+    // Array (as split gives); negative counts from the end, nil when out of
+    // range
+    get(i) {
+        vals = _s _values
+        out = vals map { |v|
+            (v == nil) ifTrue { nil } ifFalse {
+                t = v type
+                ((t != "String") && (t != "Array")) ifTrue {
+                    raise("Series str get: '" + (_s name) toString + "' holds " + Series kindOf(v) + " values, not strings or Arrays")
+                }
+                n = (t == "String") ifTrue { v length } ifFalse { v size }
+                j = (i < 0) ifTrue { i + n } ifFalse { i }
+                ((j < 0) || (j >= n)) ifTrue { nil } ifFalse { v at(j) }
+            }
+        }
+        Series _make(out, _s name)
+    }
+
+    // Each Array of strings joined into one String with sep between
+    join(sep) {
+        vals = _s _values
+        out = vals map { |v|
+            (v == nil) ifTrue { nil } ifFalse {
+                (v type != "Array") ifTrue {
+                    raise("Series str join: '" + (_s name) toString + "' holds " + Series kindOf(v) + " values, not Arrays")
+                }
+                v join(sep)
+            }
+        }
+        Series _make(out, _s name, "string")
+    }
+}

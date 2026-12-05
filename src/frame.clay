@@ -205,9 +205,11 @@ DataFrame = Object clone {
     // One value for every nil, a Dict of column → value, or a rule:
     //   fillNil(#{strategy: "mean"})                 mean, median or mode of each column
     //   fillNil(#{method: "forward"})                the last value above (backward: the next below)
+    //   fillNil(#{method: "linear"})                 on a straight line between the values above and below
     //   fillNil(#{strategy: "median", by: "product", cols: ["price"]})
     // by fills from the rows with the same key values; cols limits the columns
-    // (mean and median default to the numeric columns, the rest to all).
+    // (mean, median and linear default to the numeric columns, the rest to
+    // all); a method's limit: n fills at most n nils in a row.
     fillNil(value) {
         (Series _isFillRule(value)) ifTrue { return self _fillRule(value) }
         ((value != nil) && (value type == "Dict")) ifTrue {
@@ -218,13 +220,13 @@ DataFrame = Object clone {
     }
 
     _fillRule(rule) {
-        Series _checkFillRule(rule, ["strategy", "method", "cols", "by"], "DataFrame fillNil")
+        Series _checkFillRule(rule, ["strategy", "method", "limit", "cols", "by"], "DataFrame fillNil")
         strategy = rule get("strategy")
         method = rule get("method")
         by = (rule has("by")) ifTrue { self _names(rule get("by")) } ifFalse { [] }
         cols = nil
         (rule has("cols")) ifTrue { cols = self _names(rule get("cols")) } ifFalse {
-            numeric = (strategy == "mean") || (strategy == "median")
+            numeric = (strategy == "mean") || (strategy == "median") || (method == "linear")
             cols = (numeric ifTrue { self _numericCols } ifFalse { _cols keys }) filter { |k| (by contains(k)) not }
         }
         cols each { |k|
@@ -232,7 +234,7 @@ DataFrame = Object clone {
         }
         fill = self _colSet(cols)
         (by size == 0) ifTrue {
-            return self _mapCols { |k, s| (fill has(k)) ifTrue { s _fillRule(strategy, method) } ifFalse { s } }
+            return self _mapCols { |k, s| (fill has(k)) ifTrue { s _fillRule(rule) } ifFalse { s } }
         }
         // each group's rows, in row order, filled on their own
         groups = (DataFrameGroups _make(self, by, #{sort: false})) _groups
@@ -241,12 +243,19 @@ DataFrame = Object clone {
                 out = [] + s _values
                 groups each { |g|
                     rows = g at(1)
-                    part = (Series _make(rows map { |i| out at(i) }, k, s dtype)) _fillRule(strategy, method)
+                    part = (Series _make(rows map { |i| out at(i) }, k, s dtype)) _fillRule(rule)
                     rows size times { |j| out setAt(rows at(j), part _values at(j)) }
                 }
                 Series _make(out, k)
             } ifFalse { s }
         }
+    }
+
+    // fillNil(#{method: "linear"}) with opts' limit, cols and by
+    interpolate(opts = nil) {
+        rule = #{method: "linear"}
+        (opts != nil) ifTrue { opts keys each { |k| rule set(k, opts get(k)) } }
+        self fillNil(rule)
     }
 
     // The most frequent value of every column (nil for one with no values)

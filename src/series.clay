@@ -315,18 +315,30 @@ Series = Object clone {
         Series _make(_values map { |v| (v == nil) ifTrue { nil } ifFalse { block(v) } }, _name)
     }
 
+    // The string methods: s str lower, s str contains("x"), ... (SeriesStrings)
+    str() { SeriesStrings _make(self) }
+
     isNil() { Series _make(_values map { |v| v == nil }, _name, "bool") }
     notNil() { Series _make(_values map { |v| v != nil }, _name, "bool") }
 
     // fillNil(value), or a rule:
     //   fillNil(#{strategy: "mean"})        mean, median or mode of the values
     //   fillNil(#{method: "forward"})       the last value before (backward: the next after)
+    //   fillNil(#{method: "linear"})        on a straight line between the values either side
+    // A method's limit: n fills at most n nils in a row.
     fillNil(value) {
         (Series _isFillRule(value)) ifTrue {
-            Series _checkFillRule(value, ["strategy", "method"], "Series fillNil")
-            return self _fillRule(value get("strategy"), value get("method"))
+            Series _checkFillRule(value, ["strategy", "method", "limit"], "Series fillNil")
+            return self _fillRule(value)
         }
         Series _make(_values map { |v| (v == nil) ifTrue { value } ifFalse { v } }, _name)
+    }
+
+    // fillNil(#{method: "linear"}), with opts' limit
+    interpolate(opts = nil) {
+        rule = #{method: "linear"}
+        (opts != nil) ifTrue { opts keys each { |k| rule set(k, opts get(k)) } }
+        self fillNil(rule)
     }
 
     // A Dict with a strategy or method key is a rule, not a value to fill with
@@ -348,21 +360,41 @@ Series = Object clone {
             raise(who + ": unknown strategy '" + st toString + "' (mean, median or mode)")
         }
         m = rule get("method")
-        ((m != nil) && ((["forward", "backward"] contains(m)) not)) ifTrue {
-            raise(who + ": unknown method '" + m toString + "' (forward or backward)")
+        ((m != nil) && ((["forward", "backward", "linear"] contains(m)) not)) ifTrue {
+            raise(who + ": unknown method '" + m toString + "' (forward, backward or linear)")
+        }
+        (rule has("limit")) ifTrue {
+            lim = rule get("limit")
+            (st != nil) ifTrue { raise(who + ": limit goes with a method, not a strategy") }
+            ok = (lim != nil) && (Series kindOf(lim) == "int")
+            (ok && (lim >= 1)) ifFalse {
+                raise(who + ": limit must be a whole number of at least 1, not " + ((lim == nil) ifTrue { "nil" } ifFalse { lim toString }))
+            }
         }
     }
 
-    // Fills by strategy (mean, median, mode) or method (forward, backward)
-    _fillRule(strategy, method) {
+    // Fills by a rule's strategy (mean, median, mode) or method (forward,
+    // backward, linear)
+    _fillRule(rule) {
+        strategy = rule get("strategy")
+        method = rule get("method")
+        limit = rule get("limit")
+        (method == "linear") ifTrue { return self _fillLinear(limit) }
         (method != nil) ifTrue {
             out = [] + _values
             n = out size
             last = nil
+            run = 0           // nils in a row so far
             n times { |j|
                 i = (method == "forward") ifTrue { j } ifFalse { n - 1 - j }
                 v = out at(i)
-                (v == nil) ifTrue { out setAt(i, last) } ifFalse { last = v }
+                (v == nil) ifTrue {
+                    run = run + 1
+                    ((limit == nil) || (run <= limit)) ifTrue { out setAt(i, last) }
+                } ifFalse {
+                    last = v
+                    run = 0
+                }
             }
             return Series _make(out, _name)
         }
@@ -374,6 +406,34 @@ Series = Object clone {
         (strategy == "median") ifTrue { fill = self median }
         (strategy == "mode") ifTrue { fill = self mode }
         self fillNil(fill)
+    }
+
+    // Each run of nils between two values gets the points on the straight
+    // line joining them (by position); nils before the first value or after
+    // the last stay nil. limit: only the first n of a run.
+    _fillLinear(limit) {
+        ((self isNumeric not) && (self count > 0)) ifTrue {
+            raise("Series fillNil: method linear needs numbers, '" + _name toString + "' is " + _dtype)
+        }
+        out = [] + _values
+        prev = -1             // where the last value was
+        out size times { |i|
+            v = out at(i)
+            (v != nil) ifTrue {
+                gap = i - prev
+                ((prev >= 0) && (gap > 1)) ifTrue {
+                    a = (out at(prev)) toFloat
+                    step = (v - a) / gap
+                    k = 1
+                    { (k < gap) && ((limit == nil) || (k <= limit)) } whileTrue {
+                        out setAt(prev + k, a + step * k)
+                        k = k + 1
+                    }
+                }
+                prev = i
+            }
+        }
+        Series _make(out, _name)
     }
 
     dropNil() { Series _make(_values filter { |v| v != nil }, _name, _dtype) }

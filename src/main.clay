@@ -7,11 +7,13 @@
 //   df where(df col("age") gt(40)) println
 //   df col("age") mean println              // 54
 //
-// Provides Series (one column), DataFrame (a table of them) and
-// DataFrameGroups (what DataFrame groupBy gives).
+// Provides Series (one column), DataFrame (a table of them),
+// DataFrameGroups (what DataFrame groupBy gives) and SeriesStrings (what
+// Series str gives).
 
 import("stdlib/csv")
 import("series.clay")
 import("frame.clay")
 import("groupby.clay")
 import("random.clay")
+import("strings.clay")

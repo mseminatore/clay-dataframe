@@ -28,6 +28,7 @@ people = DataFrame fromColumns(#{
 - [Missing values](#missing-values)
 - [Sorting](#sorting)
 - [Combining](#combining)
+- [Reshaping](#reshaping)
 - [Summaries](#summaries)
 - [Scaling](#scaling)
 - [Random order](#random-order)
@@ -315,6 +316,78 @@ teams = DataFrame fromColumns(#{team: ["a", "b"], lead: ["Alan", "Grace"]})
 ### `groupBy(by, opts)`
 
 Splits the rows by the values of key columns: see [Groups](groups.md).
+
+## Reshaping
+
+A *wide* table has one column per measurement (`q1`, `q2`, ...); a *long* one has a row per
+measurement, with a column naming it. `melt` turns wide into long, `pivot` long into wide, and
+each undoes the other.
+
+### `melt(opts)`
+
+| Option | Meaning |
+|--------|---------|
+| `id` | a column, or several, to keep on every row |
+| `cols` | the columns to melt. Default: every column but the `id` columns |
+| `varName` | the name of the column that says which column a value came from. Default `"variable"` |
+| `valueName` | the name of the column of values. Default `"value"` |
+
+Each row becomes one row per melted column. The rows come column by column, as in pandas: every
+row's first melted column, then every row's second, and so on.
+
+```clay
+wide = DataFrame fromColumns(#{name: ["Ada", "Alan"], q1: [10, 20], q2: [11, nil]})
+long = wide melt(#{id: "name", varName: "quarter", valueName: "sales"})
+long println
+```
+
+```text
+   name  quarter  sales
+0  Ada   q1          10
+1  Alan  q1          20
+2  Ada   q2          11
+3  Alan  q2         nil
+```
+
+### `pivot(opts)`
+
+| Option | Meaning |
+|--------|---------|
+| `index` | a column, or several: one row for each different value (or combination) |
+| `columns` | one column: one new column for each different value, named by the value as text |
+| `values` | the column whose values fill the table. May be left out when exactly one other column is left |
+| `agg` | how to combine several rows that land in the same cell: any name [`groupBy agg`](groups.md#aggspec) knows (`"sum"`, `"mean"`, `"count"`, ...) or a block given a Series of them |
+
+The rows come sorted by `index`, the new columns sorted by value. A cell no row fills is `nil`.
+Rows with `nil` in an `index` or `columns` column are left out. Without `agg`, two rows for the
+same cell raise an error naming it.
+
+```clay continue
+long pivot(#{index: "name", columns: "quarter", values: "sales"}) println
+```
+
+```text
+   name  q1   q2
+0  Ada   10   11
+1  Alan  20  nil
+```
+
+With repeated pairs, `agg` makes it a summary table, like pandas' `pivot_table`:
+
+```clay
+sales = DataFrame fromColumns(#{
+    store: ["north", "north", "south", "north", "south"],
+    month: ["jan", "jan", "jan", "feb", "feb"],
+    amount: [5, 7, 3, 4, 6]
+})
+sales pivot(#{index: "store", columns: "month", values: "amount", agg: "sum"}) println
+```
+
+```text
+   store  feb  jan
+0  north    4   12
+1  south    6    3
+```
 
 ## Summaries
 

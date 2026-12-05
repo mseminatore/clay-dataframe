@@ -66,6 +66,9 @@ In the Clay column, `df` is a DataFrame and `s` a Series, as in the pandas one.
 | `pd.merge(a, b, on="k", how="left")` | `a join(b, #{on: "k", how: "left"})` |
 | `pd.merge(a, b, left_on="x", right_on="y")` | `a join(b, #{leftOn: "x", rightOn: "y"})` |
 | `pd.concat([a, b])` | `a concat(b)` |
+| `df.melt(id_vars=["k"], var_name="v", value_name="x")` | `df melt(#{id: "k", varName: "v", valueName: "x"})` |
+| `df.pivot(index="k", columns="c", values="x")` | `df pivot(#{index: "k", columns: "c", values: "x"})` |
+| `df.pivot_table(index="k", columns="c", values="x", aggfunc="sum")` | `df pivot(#{index: "k", columns: "c", values: "x", agg: "sum"})` |
 | `df.sample(frac=1, random_state=42)` | `df shuffle(#{seed: 42})` |
 | `df.sample(n=10, random_state=1)` | `df sample(10, #{seed: 1})` |
 | `train_test_split(df, test_size=0.2)` | `(df shuffle(#{seed: 1})) split(0.8)` |

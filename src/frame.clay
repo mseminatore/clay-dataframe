@@ -508,6 +508,143 @@ DataFrame = Object clone {
 
     valueCounts(name) { (self col(name)) valueCounts }
 
+    // ---- reshaping ----
+
+    // Wide to long: each row becomes one row per melted column, holding
+    // that column's name and value, after the id columns' values.
+    //   df melt(#{id: "name", cols: ["q1", "q2"], varName: "quarter", valueName: "sales"})
+    // cols defaults to every column but the id columns; varName to
+    // "variable", valueName to "value". The rows come column by column, as
+    // in pandas: all of the first melted column's, then the next's.
+    melt(opts = nil) {
+        o = opts ?? Dict clone
+        DataFrame _checkKeys(o, ["id", "cols", "varName", "valueName"], "DataFrame melt")
+        id = (o has("id")) ifTrue { self _names(o get("id")) } ifFalse { [] }
+        cols = (o has("cols")) ifTrue { self _names(o get("cols")) } ifFalse {
+            (_cols keys) filter { |k| (id contains(k)) not }
+        }
+        (cols size == 0) ifTrue { raise("DataFrame melt: no columns to melt") }
+        cols each { |k|
+            (id contains(k)) ifTrue { raise("DataFrame melt: '" + k + "' is an id column and can't be melted too") }
+        }
+        varName = o get("varName") ?? "variable"
+        valueName = o get("valueName") ?? "value"
+        ((varName == valueName) || (id contains(varName)) || (id contains(valueName))) ifTrue {
+            raise("DataFrame melt: varName, valueName and the id columns need different names")
+        }
+        d = Dict clone
+        id each { |k|
+            s = _cols get(k)
+            out = []
+            cols size times { out = out + s _values }
+            d set(k, Series _make(out, k, s dtype))
+        }
+        names = []
+        vals = []
+        cols each { |k|
+            _nrows times { names append(k) }
+            vals = vals + (_cols get(k)) _values
+        }
+        d set(varName, Series _make(names, varName, "string"))
+        d set(valueName, Series _make(vals, valueName))
+        DataFrame _make(d, cols size * _nrows)
+    }
+
+    // Long to wide: one row per value of the index column(s), one column per
+    // value of the columns column, each cell the values column's value for
+    // that pair (nil where no row has it).
+    //   df pivot(#{index: "name", columns: "quarter", values: "sales"})
+    // values may be left out when one column is left. Two rows for the same
+    // pair raise, unless agg combines them: a name groupBy agg knows
+    // ("mean", "sum", "count", ...) or a block given a Series. Rows come
+    // sorted by the index, columns sorted by value; rows with nil in the
+    // index or columns column are left out.
+    pivot(opts) {
+        who = "DataFrame pivot"
+        ((opts == nil) || (opts type != "Dict")) ifTrue {
+            raise(who + ": expected options, #{index: ..., columns: ..., values: ...}")
+        }
+        DataFrame _checkKeys(opts, ["index", "columns", "values", "agg"], who)
+        ((opts has("index")) && (opts has("columns"))) ifFalse { raise(who + ": index and columns are needed") }
+        index = self _names(opts get("index"))
+        cn = opts get("columns")
+        ((cn == nil) || (cn type != "String")) ifTrue { raise(who + ": columns is one column's name") }
+        self col(cn)
+        (index contains(cn)) ifTrue { raise(who + ": '" + cn + "' can't be both index and columns") }
+        vn = opts get("values")
+        (vn == nil) ifTrue {
+            rest = (_cols keys) filter { |k| (index contains(k)) not && (k != cn) }
+            (rest size != 1) ifTrue {
+                raise(who + ": give values, the column to fill the table with (one of " + rest join(", ") + ")")
+            }
+            vn = rest at(0)
+        }
+        ((vn type != "String") || (index contains(vn)) || (vn == cn)) ifTrue {
+            raise(who + ": values is one column's name, not the index or columns")
+        }
+        self col(vn)
+        agg = opts get("agg")
+        (agg != nil) ifTrue {
+            ok = (agg type == "Block") || ((agg type == "String") && ((DataFrameGroups _fnNames) contains(agg)))
+            ok ifFalse {
+                raise(who + ": agg must be a block or one of " + (DataFrameGroups _fnNames) join(", ") + ", not " + agg toString)
+            }
+        }
+
+        src = self dropNil(#{cols: index + [cn]})
+        keys = ((src col(cn)) unique sort) toArray
+        names = keys map { |k| k toString }
+        seen = Dict clone
+        index each { |k| seen set(k, true) }
+        names each { |nm|
+            (seen has(nm)) ifTrue { raise(who + ": two columns would be named '" + nm + "'") }
+            seen set(nm, true)
+        }
+        pos = Dict clone
+        keys size times { |j| pos set(Series _key(keys at(j)), j) }
+        cvals = (src col(cn)) _values
+        vser = src col(vn)
+        groups = (DataFrameGroups _make(src, index, nil)) _groups
+        cells = names map { |nm| [] }
+        groups each { |g|
+            byCol = names map { |nm| [] }
+            (g at(1)) each { |i| (byCol at(pos get(Series _key(cvals at(i))))) append(i) }
+            names size times { |j|
+                rows = byCol at(j)
+                v = nil
+                (agg == nil) ifTrue {
+                    (rows size > 1) ifTrue {
+                        where = []
+                        index size times { |q| where append(index at(q) + " = " + ((g at(0)) at(q)) toString) }
+                        where append(cn + " = " + names at(j))
+                        raise(who + ": more than one row for " + where join(", ") + " (give agg to combine them, e.g. agg: \"mean\")")
+                    }
+                    (rows size == 1) ifTrue { v = vser _values at(rows at(0)) }
+                } ifFalse {
+                    (rows size > 0) ifTrue { v = DataFrameGroups _apply(vser take(rows), agg) }
+                }
+                (cells at(j)) append(v)
+            }
+        }
+        d = Dict clone
+        index size times { |q|
+            k = index at(q)
+            d set(k, Series _make(groups map { |g| (g at(0)) at(q) }, k, (_cols get(k)) dtype))
+        }
+        names size times { |j| d set(names at(j), Series _make(cells at(j), names at(j))) }
+        DataFrame _make(d, groups size)
+    }
+
+    // Raises for an option not in allowed
+    _checkKeys(opts, allowed, who) {
+        ((opts == nil) || (opts type != "Dict")) ifTrue { raise(who + ": expected a Dict of options") }
+        opts keys each { |k|
+            (allowed contains(k)) ifFalse {
+                raise(who + ": unknown option '" + k + "' (" + (allowed join(", ")) + ")")
+            }
+        }
+    }
+
     // ---- summaries ----
 
     _numericCols() { (_cols keys) filter { |k| (_cols get(k)) isNumeric } }

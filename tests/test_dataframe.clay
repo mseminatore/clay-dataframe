@@ -602,6 +602,61 @@ Test describe("DataFrame") {
         }
     }
 
+    Test describe("reshaping") {
+        wide = DataFrame fromColumns(#{name: ["Ada", "Alan"], q1: [10, 20], q2: [11, nil]})
+        Test it("melts wide to long, column by column") {
+            long = wide melt(#{id: "name", varName: "quarter", valueName: "sales"})
+            Test assertEqual(long names, ["name", "quarter", "sales"])
+            Test assertEqual(long col("name") toArray, ["Ada", "Alan", "Ada", "Alan"])
+            Test assertEqual(long col("quarter") toArray, ["q1", "q1", "q2", "q2"])
+            Test assertEqual(long col("sales") toArray, [10, 20, 11, nil])
+            Test assertEqual(long col("sales") dtype, "int")
+            Test assertEqual(wide melt(#{id: "name", cols: ["q2"]}) col("value") toArray, [11, nil])
+            Test assertEqual(wide melt names, ["variable", "value"])
+            Test assertEqual(wide melt rows, 6)
+        }
+        Test it("pivots long to wide, and back to the start") {
+            long = wide melt(#{id: "name", varName: "quarter", valueName: "sales"})
+            back = long pivot(#{index: "name", columns: "quarter", values: "sales"})
+            Test assertEqual(back, wide)
+            Test assertEqual(long pivot(#{index: "name", columns: "quarter"}), wide)
+        }
+        Test it("sorts rows and columns, fills gaps with nil, skips nil keys") {
+            df = DataFrame fromColumns(#{k: ["b", "a", "b", nil], c: [2, 1, 1, 1], v: [1, 2, 3, 4]})
+            p = df pivot(#{index: "k", columns: "c", values: "v"})
+            Test assertEqual(p names, ["k", "1", "2"])
+            Test assertEqual(p col("k") toArray, ["a", "b"])
+            Test assertEqual(p col("1") toArray, [2, 3])
+            Test assertEqual(p col("2") toArray, [nil, 1])
+        }
+        Test it("pivots on several index columns") {
+            df = DataFrame fromColumns(#{y: [1, 1, 2], s: ["x", "x", "x"], m: ["a", "b", "a"], v: [1, 2, 3]})
+            p = df pivot(#{index: ["y", "s"], columns: "m", values: "v"})
+            Test assertEqual(p names, ["y", "s", "a", "b"])
+            Test assertEqual(p col("y") toArray, [1, 2])
+            Test assertEqual(p col("b") toArray, [2, nil])
+        }
+        Test it("combines repeated pairs with agg, or raises") {
+            sales = DataFrame fromColumns(#{store: ["a", "a", "b", "a"], month: [1, 1, 2, 2], amt: [5, 7, 3, 4]})
+            Test assertEqual(sales pivot(#{index: "store", columns: "month", values: "amt", agg: "sum"}) col("1") toArray, [12, nil])
+            Test assertEqual(sales pivot(#{index: "store", columns: "month", values: "amt", agg: "count"}) col("1") toArray, [2, nil])
+            spread = sales pivot(#{index: "store", columns: "month", values: "amt", agg: { |s| s max - s min }})
+            Test assertEqual(spread col("1") toArray, [2, nil])
+            Test assertRaises({ sales pivot(#{index: "store", columns: "month", values: "amt"}) })
+            Test assertRaises({ sales pivot(#{index: "store", columns: "month", values: "amt", agg: "avg"}) })
+        }
+        Test it("explains bad options") {
+            Test assertRaises({ wide melt(#{id: "name", cols: ["name"]}) })
+            Test assertRaises({ wide melt(#{id: "name", valueName: "name"}) })
+            Test assertRaises({ wide melt(#{ids: "name"}) })
+            Test assertRaises({ wide melt(#{id: "nope"}) })
+            Test assertRaises({ wide pivot(#{index: "name"}) })
+            Test assertRaises({ wide pivot(#{index: "name", columns: "q1", values: "q1"}) })
+            Test assertRaises({ wide pivot(#{index: "name", columns: "name", values: "q1"}) })
+            Test assertRaises({ wide pivot(#{index: "name", columns: ["q1"], values: "q2"}) })
+            Test assertRaises({ DataFrame fromColumns(#{k: [1], c: ["k"], v: [1]}) pivot(#{index: "k", columns: "c", values: "v"}) })
+        }
+    }
     Test describe("summaries") {
         Test it("reduces the numeric columns") {
             Test assertEqual(people sum get("age"), 203)

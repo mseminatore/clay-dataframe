@@ -44,8 +44,9 @@ df groupBy("team") size println
 - **Arithmetic and statistics.** Column arithmetic, `sum`, `mean`, `median`, `quantile`, `std`,
   `describe`, `valueCounts`, `cumsum`, `diff`, `shift`. [Series](docs/series.md#summaries)
 - **Sorting, grouping, joining.** Multi-column stable `sort`; `groupBy` with `size`, `mean`, `agg`
-  and more; `join` (inner, left, right, outer) and `concat`. [Groups](docs/groups.md),
-  [Combining](docs/dataframe.md#combining)
+  and more; `join` (inner, left, right, outer) and `concat`; `pivot` and `melt` between wide and
+  long tables. [Groups](docs/groups.md), [Combining](docs/dataframe.md#combining),
+  [Reshaping](docs/dataframe.md#reshaping)
 - **Scaling.** `standardize` and `normalize`, with a training split's statistics reusable on a
   test split. [Scaling](docs/dataframe.md#scaling)
 - **CSV and SQLite.** `readCsv` with type inference, any separator (`#{sep: ";"}`) and missing-value

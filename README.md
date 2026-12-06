@@ -69,7 +69,7 @@ df groupBy("team") size println
 ## Install
 
 ```sh
-clay bricks add github.com/mseminatore/clay-dataframe
+clay bricks add github.com/mseminatore/clay-dataframe dataframe
 ```
 
 then `import("dataframe")`.

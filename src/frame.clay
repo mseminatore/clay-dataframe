@@ -819,10 +819,87 @@ DataFrame = Object clone {
 
     // ---- CSV ----
 
-    // DataFrame readCsv("data.csv", opts); opts as for parseCsv
+    // DataFrame readCsv("data.csv", opts); opts as for parseCsv, and
+    //   compression: "gzip", "zip" or "none"  (default: from the file's first bytes)
+    //   member: "name.csv"   the file to read from a zip archive holding several
+    // A .gz or .zip file needs the zip brick, imported by the program: it is
+    // not a dependency of this one.
     readCsv(path, opts = nil) {
         (File exists(path)) ifFalse { raise("DataFrame readCsv: no file " + path) }
-        DataFrame parseCsv(File read(path), opts)
+        DataFrame parseCsv(DataFrame _readText(path, opts ?? #{}), opts)
+    }
+
+    // The file's text, decompressed if it is gzip or a zip archive
+    _readText(path, o) {
+        data = File read(path)
+        c = DataFrame _compression(o, DataFrame _sniff(data), "DataFrame readCsv")
+        (c == "gzip") ifTrue {
+            return (DataFrame _zipBrick("Zlib", "DataFrame readCsv: " + path + " is gzip-compressed")) gunzip(data)
+        }
+        (c == "zip") ifTrue {
+            zip = DataFrame _zipBrick("Zip", "DataFrame readCsv: " + path + " is a zip archive")
+            return zip fromBytes(data) { |z| DataFrame _readMember(z, path, o get("member")) }
+        }
+        data
+    }
+
+    // The text of the archive's one file, or of the file called member.
+    // Folders and macOS's __MACOSX/ metadata don't count as files.
+    _readMember(z, path, member) {
+        files = ((z entries) filter { |e|
+            (e get("isDir") not) && (((e get("name")) startsWith("__MACOSX/")) not)
+        }) map { |e| e get("name") }
+        (member == nil) ifTrue {
+            (files size == 1) ifTrue { return z read(files at(0)) }
+            (files size == 0) ifTrue { raise("DataFrame readCsv: " + path + " holds no files") }
+            raise("DataFrame readCsv: " + path + " holds ${files size} files; choose one with #{member: name}: " + files join(", "))
+        }
+        (z has(member)) ifFalse {
+            raise("DataFrame readCsv: " + path + " has no file " + member + "; it holds " + files join(", "))
+        }
+        z read(member)
+    }
+
+    // "gzip", "zip" or "none", from a file's first bytes
+    _sniff(data) {
+        b0 = data byteAt(0)
+        b1 = data byteAt(1)
+        ((b0 == 31) && (b1 == 139)) ifTrue { return "gzip" }
+        ((b0 == 80) && (b1 == 75)) ifTrue {
+            b2 = data byteAt(2)
+            b3 = data byteAt(3)
+            // a local file header, or the end record of an empty archive
+            (((b2 == 3) && (b3 == 4)) || ((b2 == 5) && (b3 == 6))) ifTrue { return "zip" }
+        }
+        "none"
+    }
+
+    // opts' compression, or guess; checked
+    _compression(o, guess, who) {
+        c = o get("compression") ?? guess
+        (["gzip", "zip", "none"] contains(c)) ifFalse {
+            raise(who + ": compression must be \"gzip\", \"zip\" or \"none\", not " + c toString)
+        }
+        c
+    }
+
+    // the zip brick's Zip or Zlib, looked up only for a compressed file, so
+    // this brick does not need it otherwise
+    _zipBrick(name, why) {
+        m = try { (name == "Zip") ifTrue { Zip } ifFalse { Zlib } } catch { |e| nil }
+        (m == nil) ifTrue {
+            raise(why + "; import(\"zip\") to read and write .gz and .zip files (clay bricks add github.com/mseminatore/clay-zip)")
+        }
+        m
+    }
+
+    // The CSV file's name inside a .zip archive: data.zip and data.csv.zip
+    // both hold data.csv
+    _memberName(path) {
+        base = ((path replace("\\", "/")) split("/")) last
+        (base lower endsWith(".zip")) ifTrue { base = base slice(0, base length - 4) }
+        (base == "") ifTrue { base = "data" }
+        (base lower endsWith(".csv")) ifTrue { base } ifFalse { base + ".csv" }
     }
 
     // CSV text to a DataFrame (read with stdlib/csv: quoted fields, "" inside
@@ -938,8 +1015,28 @@ DataFrame = Object clone {
         (Csv stringify(rows, #{sep: o get("sep") ?? ","})) + "\n"
     }
 
+    // writeCsv("data.csv", opts); opts as for toCsv, and
+    //   compression: "gzip", "zip" or "none"  (default: from the name, .gz or .zip)
+    //   member: "name.csv"   the file's name inside a .zip (default: the
+    //                        archive's name without .zip, ending in .csv)
+    // .gz and .zip need the zip brick, as for readCsv.
     writeCsv(path, opts = nil) {
-        File write(path, self toCsv(opts))
+        o = opts ?? #{}
+        lower = path lower
+        guess = (lower endsWith(".gz")) ifTrue { "gzip" } ifFalse {
+            (lower endsWith(".zip")) ifTrue { "zip" } ifFalse { "none" }
+        }
+        c = DataFrame _compression(o, guess, "DataFrame writeCsv")
+        data = self toCsv(opts)
+        (c == "gzip") ifTrue {
+            data = (DataFrame _zipBrick("Zlib", "DataFrame writeCsv: " + path + " is to be gzip-compressed")) gzip(data)
+        }
+        (c == "zip") ifTrue {
+            name = o get("member") ?? DataFrame _memberName(path)
+            text = data
+            data = (DataFrame _zipBrick("Zip", "DataFrame writeCsv: " + path + " is to be a zip archive")) create { |z| z add(name, text) }
+        }
+        File write(path, data)
         self
     }
 

@@ -487,7 +487,8 @@ The generator behind these is [`DataFrameRandom`](groups.md#dataframerandom).
 
 ### `DataFrame readCsv(path, opts)`, `DataFrame parseCsv(text, opts)`
 
-A file, or CSV text, as a frame. Reading uses `stdlib/csv`: quoted fields may hold the separator,
+A file, or CSV text, as a frame. A file may be gzip-compressed or a zip archive: see
+[Compressed files](#compressed-files). Reading uses `stdlib/csv`: quoted fields may hold the separator,
 `""` for a quote and line breaks; lines end with `\n`, `\r\n` or `\r`; blank lines are skipped. A
 missing file raises.
 
@@ -504,6 +505,8 @@ than the header gives `nil` for the rest.
 | `nil` | the texts that mean missing (default `""`, `NA`, `N/A`, `NaN`, `nan`, `null`, `NULL`) |
 | `types` | `#{col: "string"}`: a column's type instead of working it out (`int`, `float`, `string`, `bool`), such as ZIP codes that must keep their leading zeros |
 | `infer` | `false`: keep every column as text |
+| `compression` | `"gzip"`, `"zip"` or `"none"` (`readCsv` only). By default it is worked out from the file's first bytes, so the name doesn't matter |
+| `member` | which file to read from a zip archive holding more than one (`readCsv` only) |
 
 ```clay
 text = "zip;city;pop\n02134;Boston;NA\n10001;New York;8336817\n"
@@ -518,7 +521,8 @@ df col("pop") toArray          // => [nil, 8336817]
 The frame as CSV text (ending with a line break), or written to a file (returns the frame). A
 field holding the separator, a quote or a line break is quoted; `nil` is an empty field; a whole
 float keeps its `.0`, so the column reads back as floats. opts: `sep`, and `header: false` to
-leave out the names line.
+leave out the names line; `writeCsv` also takes `compression` and `member` (see
+[Compressed files](#compressed-files)).
 
 ```clay
 df = DataFrame fromColumns(#{name: ["Ada", "Smith, J"], score: [3.0, nil]})
@@ -530,6 +534,33 @@ name,score
 Ada,3.0
 "Smith, J",
 ```
+
+### Compressed files
+
+`readCsv` reads gzip (`.gz`) files and zip archives, and `writeCsv` writes them, when the program
+also imports the [zip brick](https://github.com/mseminatore/clay-zip). It is not a dependency of
+this one: add it to a project that needs it, with
+`clay bricks add github.com/mseminatore/clay-zip`. Without it, reading or writing a compressed
+file raises an error that says to `import("zip")`; plain CSV files work the same either way.
+
+```clay norun
+import("zip")
+
+df = DataFrame readCsv("sales.csv.gz")
+df = DataFrame readCsv("export.zip")                        // the one file in the archive
+df = DataFrame readCsv("export.zip", #{member: "q3.csv"})   // one of several
+df writeCsv("out.csv.gz")                                   // gzip
+df writeCsv("out.zip")                                      // an archive holding out.csv
+```
+
+- **Reading.** A file starting with gzip's or zip's signature is decompressed, whatever its name;
+  `#{compression: "gzip"}` (or `"zip"`, `"none"`) says what it is instead. From a zip archive,
+  `readCsv` reads its one file, not counting folders and the `__MACOSX/` files macOS adds. An
+  archive holding several needs `member`; one holding none, or no file called `member`, raises.
+- **Writing.** A name ending in `.gz` (any case) is written gzip-compressed, and one ending in
+  `.zip` as an archive holding one CSV file, named after the archive without `.zip`:
+  `out.zip` and `out.csv.zip` both hold `out.csv`. `member` names it instead, and `compression`
+  overrides the name, as when reading. The other options are those of `toCsv`.
 
 ## SQLite
 

@@ -19,6 +19,9 @@ In the Clay column, `df` is a DataFrame and `s` a Series, as in the pandas one.
 | `pd.read_csv(f, header=None, names=[...])` | `DataFrame readCsv(f, #{header: false, names: [...]})` |
 | `pd.read_csv(f, dtype={"zip": str})` | `DataFrame readCsv(f, #{types: #{zip: "string"}})` |
 | `df.to_csv("f.csv", index=False)` | `df writeCsv("f.csv")` |
+| `pd.read_csv("f.csv.gz")`, `pd.read_csv("f.zip")` | `DataFrame readCsv("f.csv.gz")`, with `import("zip")` (the [zip brick](https://github.com/mseminatore/clay-zip)) |
+| `pd.read_csv(zipfile.ZipFile("f.zip").open("a.csv"))` | `DataFrame readCsv("f.zip", #{member: "a.csv"})` |
+| `df.to_csv("f.csv.gz", index=False)` | `df writeCsv("f.csv.gz")`, with `import("zip")` |
 | `pd.read_sql(sql, con)` | `DataFrame query(db, sql)` |
 | `df.to_sql("t", con, if_exists="append")` | `df toDb(db, "t", #{ifExists: "append"})` |
 | `df.shape`, `len(df)` | `df shape`, `df rows` |

@@ -50,7 +50,9 @@ df groupBy("team") size println
 - **Scaling.** `standardize` and `normalize`, with a training split's statistics reusable on a
   test split. [Scaling](docs/dataframe.md#scaling)
 - **CSV and SQLite.** `readCsv` with type inference, any separator (`#{sep: ";"}`) and missing-value
-  markers; `writeCsv`; `DataFrame query(db, sql)` and `toDb`. [CSV](docs/dataframe.md#csv),
+  markers; `writeCsv`; `.gz` and `.zip` files with the optional
+  [zip brick](https://github.com/mseminatore/clay-zip); `DataFrame query(db, sql)` and `toDb`.
+  [CSV](docs/dataframe.md#csv), [Compressed files](docs/dataframe.md#compressed-files),
   [SQLite](docs/dataframe.md#sqlite)
 - **Random order.** Seeded `shuffle`, `sample` and `split` for repeatable train/test splits.
   [Random order](docs/dataframe.md#random-order)

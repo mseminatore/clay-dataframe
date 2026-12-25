@@ -1,5 +1,6 @@
 # bricks installed by `clay bricks install`
 bricks/
+.DS_Store
 
 # doc test scratch files
 .doctest/
